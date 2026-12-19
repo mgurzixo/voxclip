@@ -99,10 +99,13 @@ Events and actions:
   owner UX rule 2026-12-19). Mic control during display = the mic buttons.
   Toggle commands are debounced 1000 ms (owner: 350 ms was not enough; held
   F9 = key-repeat = several toggles: close-then-reopen flicker otherwise).
-- ESC: close, same as F9 / close button (owner rule 2026-12-19: keep content).
-  Discard is the explicit ✕ abort button ONLY (section 7).
-- MIC_BUTTON: mic on/off while displayed (the only mic control during display —
-  F9 is reserved for open/close).
+- ESC: close, same as the hotkey / close button (owner rule 2026-12-19: keep
+  content). Abort was removed entirely (section 7).
+- MIC_BUTTON: mic on/off while displayed (the only BUTTON control during display).
+- BARE CTRL TAP (owner rule 2026-12-19): Ctrl pressed and released with NO other
+  key during the hold = mic toggle. Ctrl+V/Ctrl+X do not toggle (the second key
+  disarms the tap). The keyboard-only mic control — no mouse needed.
+  Owner's hotkey lives in Cinnamon (rebound F9 → Ctrl+Esc; OS-side config).
 - KEY (see section 6): only when listening.
 - FOCUS_OUT: see section 6.
 

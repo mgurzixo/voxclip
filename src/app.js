@@ -272,6 +272,15 @@ function buildUI() {
   });
 
   textView.connect('key-press-event', (w, ev) => onKeyPress(ev));
+  textView.connect('key-release-event', (w, ev) => {
+    const [, keyval] = ev.get_keyval();
+    if ((keyval === Gdk.KEY_Control_L || keyval === Gdk.KEY_Control_R) && ctrlTap) {
+      const alone = ctrlTap.alone;
+      ctrlTap = null;
+      if (alone) onMicToggled(!S.micOn); // bare Ctrl tap = mic toggle
+    }
+    return false;
+  });
   window.connect('key-press-event', (w, ev) => {
     const [, keyval] = ev.get_keyval();
     if (keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, same as F9 (owner rule)
@@ -573,10 +582,17 @@ function drainKeyQueue() {
   }
 }
 
+let ctrlTap = null; // bare-Ctrl mic toggle (owner rule 2026-12-19): armed on Ctrl press
+
 function onKeyPress(ev) {
   const [, keyval] = ev.get_keyval();
   const [, state] = ev.get_state();
   if (keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, even from inside the editor
+  if (keyval === Gdk.KEY_Control_L || keyval === Gdk.KEY_Control_R) {
+    ctrlTap = { alone: true }; // arm: a bare Ctrl tap toggles the mic on release
+    return false;
+  }
+  if (ctrlTap) ctrlTap.alone = false; // another key while Ctrl held → not a bare tap
   const ctrl = (state & Gdk.ModifierType.CONTROL_MASK) !== 0;
   const isPaste = ctrl && (keyval === Gdk.KEY_v || keyval === Gdk.KEY_V);
   const isCut = ctrl && (keyval === Gdk.KEY_x || keyval === Gdk.KEY_X);
