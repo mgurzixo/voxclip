@@ -168,6 +168,19 @@ the pass is in flight WIN (autoRedecode + editSinceRedecode); manual Ctrl+R
 always available (with progress/result InfoBars). The post-close variant was
 rejected — WYSIWYP.
 
+PROGRESSIVE RE-DECODE (owner design 2026-12-19, after measuring "chunké = plein
+d'erreurs, re-décodé = nickel"): the same full-context pass now fires at EVERY
+VAD pause (from the 2nd chunk on), not only at deliberate stops — the editor
+text visibly converges to the full-context version while dictating. The
+chunks keep the streaming feel; the serial engine IS the "pile" the owner
+described: speech chunks emitted while a pass computes queue behind it and
+append after the replacement (correct order, no lost speech). Guards:
+sessionEdited freezes ALL auto passes for the session (a correction must never
+be stomped by the next pause); in-flight passes coalesce (one at a time —
+the next pause covers the gap); sessions > REDECODE_AUTO_MAX_SEC (90 s) stop
+auto passes (decode time would grow with session length and stall the stream —
+left-context chunks keep quality, Ctrl+R remains for a manual full pass).
+
 Focus-out dismissal:
 - On FOCUS_OUT: deferred decision — re-check after 250 ms; if the popup is
   still the active window (frame interaction: title drag, resize corners, click
