@@ -155,6 +155,19 @@ editor; nothing mutates after close. Cost: each fragment decodes ~6 s of audio
 (≈0.4-0.5 s on gramx). silenceMs can now go LOWER for faster streaming without
 the accuracy penalty.
 
+VISIBLE RE-DECODE (owner: "pourquoi pas redecoder quand on coupe le micro par
+Ctrl?"): on a DELIBERATE mic stop (bare Ctrl tap or the button — never on the
+typed-key flush, which would disrupt the correction being typed), the whole
+session audio is re-transcribed in one pass and REPLACES the editor text while
+the popup is open — the user sees the improvement, can still correct, then
+closes (close transfers exactly what is seen). Measured on owner audio: the
+full pass recovers words short chunks drop ("Si tu as un moyen" vs "Tu as un
+moyen") and fixes sentence capitalization. Guards: silent skip when no chunk
+was ever submitted (silence-only sessions hallucinate); user edits made while
+the pass is in flight WIN (autoRedecode + editSinceRedecode); manual Ctrl+R
+always available (with progress/result InfoBars). The post-close variant was
+rejected — WYSIWYP.
+
 Focus-out dismissal:
 - On FOCUS_OUT: deferred decision — re-check after 250 ms; if the popup is
   still the active window (frame interaction: title drag, resize corners, click

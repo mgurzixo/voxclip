@@ -26,6 +26,7 @@ const AUTOSAVE_DEBOUNCE_MS = 300;
 const GEOMETRY_DEBOUNCE_MS = 500;
 const ENGINE_TIMEOUT_MS = 30000;
 const TOGGLE_DEBOUNCE_MS = 1000; // owner: 350 ms was not enough; key-repeat + human double-tap
+const REDECODE_AUTO_MAX_SEC = 90; // progressive re-decode cap: beyond this, decode time would stall the stream
 const HISTORY_CAP = 100;
 const TERMINAL_WM_CLASSES = ['terminal', 'guake', 'terminator', 'konsole', 'alacritty', 'kitty', 'xterm', 'wezterm', 'tilix', 'xfce4-terminal'];
 
@@ -92,6 +93,8 @@ const S = {
   prevWindowIsTerminal: false,
   keyQueue: [],           // stopping keys held during flush
   sessionChunks: 0,       // chunks actually submitted this popup session
+  sessionEdited: false,   // user corrected this session — auto re-decodes stop (corrections are gold)
+  redecodeInFlight: 0,    // request id of the in-flight auto re-decode (coalesce)
   editSinceRedecode: false, // user typed during an in-flight auto re-decode → keep edits
   internalToggle: false,  // programmatic micToggle.active change — not a user stop
   chunkSeq: 0,
@@ -385,6 +388,8 @@ function showPopup() {
   sessionBlocks = [];
   chunkStartIdx = 0;
   S.sessionChunks = 0;
+  S.sessionEdited = false;
+  S.redecodeInFlight = 0;
   rebuildHistoryUI();
   window.present();
   textView.grab_focus(); // keys must reach the editor, not the mic button
@@ -598,6 +603,11 @@ function emitChunk() {
   silenceSince = 0;
   chunkStartIdx = sessionBlocks.length;
   submitTranscribe(path, { leftSec });
+  // Progressive full-context re-decode (owner design 2026-12-19): at every VAD
+  // pause, re-decode the WHOLE session so far and replace the editor text —
+  // chunks give the streaming feel, the full pass gives the accuracy. Chunks
+  // emitted while the pass computes queue behind it in the serial engine.
+  if (S.sessionChunks >= 2) redecodeSession(true);
 }
 
 /* Visible whole-session re-decode (owner: "pourquoi pas redecoder quand on coupe
@@ -613,9 +623,12 @@ function redecodeSession(auto) {
     if (!auto) showError('Nothing to re-decode (no speech recorded yet).');
     return;
   }
+  if (auto && S.sessionEdited) return; // user corrections are gold — freeze the text
+  if (auto && S.redecodeInFlight) return; // coalesce: next pause re-decodes anyway
   let total = 0;
   for (const b of sessionBlocks) total += b.length;
   if (total < 16000) { if (!auto) showError('Nothing to re-decode (no speech recorded yet).'); return; }
+  if (auto && total > REDECODE_AUTO_MAX_SEC * 16000) return; // long sessions: decode time would stall the stream
   const pcm = new Int16Array(total);
   let off = 0;
   for (const b of sessionBlocks) { pcm.set(b, off); off += b.length; }
@@ -624,7 +637,8 @@ function redecodeSession(auto) {
   writeWav(path, pcm);
   if (!auto) showError('Re-décodage de la session…');
   S.editSinceRedecode = false;
-  submitTranscribe(path, { redecode: true, fragId: f.id, autoRedecode: !!auto });
+  const reqId = submitTranscribe(path, { redecode: true, fragId: f.id, autoRedecode: !!auto });
+  if (auto) S.redecodeInFlight = reqId;
 }
 
 function submitTranscribe(path, opts = {}) {
@@ -641,6 +655,7 @@ function submitTranscribe(path, opts = {}) {
   });
   S.pending.set(id, { fragId: opts.fragId !== undefined ? opts.fragId : (f ? f.id : null), wav: path, timer, retried: false, leftSec: opts.leftSec || 0, redecode: !!opts.redecode, autoRedecode: !!opts.autoRedecode });
   engineStdin.write_all(new TextEncoder().encode(line), null);
+  return id;
 }
 
 function drainKeyQueue() {
@@ -690,6 +705,7 @@ function onKeyPress(ev) {
 
 function applyStoppingKey(keyval, state) {
   S.editSinceRedecode = true; // user edits beat an in-flight auto re-decode
+  S.sessionEdited = true;     // …and freeze the text against future auto passes
   const ctrl = (state & Gdk.ModifierType.CONTROL_MASK) !== 0;
   if (keyval === Gdk.KEY_Backspace || keyval === Gdk.KEY_Delete) {
     const sel = textBuf.get_selection_bounds();
@@ -802,6 +818,7 @@ function onEngineLine(text) {
       S.pending.delete(msg.id);
       if (msg.error) { showError('Engine error: ' + msg.error); drainKeyQueue(); return; }
       if (r.redecode) {
+        if (r.autoRedecode && S.redecodeInFlight === msg.id) S.redecodeInFlight = 0;
         // visible re-decode: replace the EDITOR text (what is seen is what is pasted).
         // Auto pass loses to user edits made while it was in flight.
         if (r.autoRedecode && S.editSinceRedecode) { drainKeyQueue(); return; }
