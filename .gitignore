@@ -1,0 +1,7 @@
+bin/
+build/
+tmp/
+engines/whisper.cpp/
+models/
+*.wav
+*.ggml

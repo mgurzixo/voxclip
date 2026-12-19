@@ -1,0 +1,217 @@
+# voxclip — local voice dictation for Linux
+
+Spec v1.1 — 2026-12-19 (utalk → voxclip). Upstream: github.com/mgurzixo/voxclip
+(public). License: GPL-3.0-or-later. Owner review by section/decision number.
+No code before "go".
+
+## 1. Problem
+
+Gramx (Mint 22.2 Cinnamon, X11, Intel iGPU) has no practical local dictation. Goal: press a
+global hotkey, speak, get punctuated French text into an editable popup that owns the
+clipboard; paste anywhere with Ctrl+V. Fully local (FUTO philosophy): no cloud, no account,
+no telemetry. Engine-independent by contract: whisper is engine #1, others will follow.
+
+## 2. Non-goals
+
+- No wake word, no streaming TTS, no translation (zontalk's job), no model answer.
+- No automatic keystroke injection. Injection exists ONLY as an explicit action.
+- No cloud fallback. Engine failure = visible error, never a silent engine swap.
+- No Wayland promise. Works where GTK3 + PipeWire + xdotool work (X11 today).
+- No cross-platform. This is a Linux desktop utility.
+
+## 3. Architecture
+
+One resident process (the app) + one resident engine subprocess + per-mic-session capture
+subprocess. No HTTP, no ports. All inter-process wire formats are owned by voxclip.
+
+    [Cinnamon F9 custom shortcut]
+        -> `voxclip toggle` (client: writes 1 line to the app's unix socket)
+    [app: GJS + GTK3, resident since login, popup window hidden/shown]
+        - popup: Gtk.Window, movable/resizable, geometry persisted
+        - capture: spawns `pw-cat --record --raw --format s16 --rate 16000 --channels 1`
+          per mic session, reads PCM from pipe
+        - VAD: energy-based, in-app JS on the PCM arrays (pure array math)
+        - chunks -> 16 kHz mono s16 WAV files in a tmp dir
+        - engine I/O: JSONL over the engine child's stdio
+        - clipboard: Gtk.Clipboard (app is resident, so it owns the X clipboard)
+        - inject: xdotool spawned on explicit action only
+    [engine: resident child, contract below; #1 = whisper.cpp linked as a library, C]
+
+Why GJS: JavaScript (not Python), GTK3 already resident in the Cinnamon session
+(~30-40 MB marginal RSS), zero download deadweight. No npm ecosystem — every helper
+(WAV writer, VAD, socket client) is hand-rolled and owned.
+
+## 4. Engine contract (THE boundary)
+
+Engine = resident subprocess speaking newline-delimited JSON over stdio.
+Implementable in any language; C for engine #1.
+
+Handshake (engine -> app, once at spawn):
+    {"event":"ready","contract":1,"engine":"whisper-small-q5",
+     "languages":["fr","en"],"modes":["batch"]}
+
+App checks contract version; mismatch = refuse to start, loud error banner.
+
+Request (app -> engine):
+    {"id":12,"type":"transcribe","wav":"/tmp/voxclip/chunk-000012.wav","language":"fr"}
+
+Reply (engine -> app), exactly one per request id:
+    {"id":12,"text":"Bonjour, c'est un test.","rtf":0.42}
+    {"id":12,"error":"<reason>"}                      # NEVER silent
+
+Optional, streaming-class engines only (batch engines never emit):
+    {"event":"partial","id":12,"text":"…"}            # partial update for the live popup
+
+Rules:
+- Audio format pinned: 16 kHz, mono, s16, WAV file by absolute path. Path-based on
+  purpose: chunks are replayable and debuggable; a bad recognition can be re-run
+  against another engine.
+- ids: app may have several requests in flight; engine may answer serially.
+- Engine owns model load + warm residency; loads at spawn (app autostarts at login,
+  so F9 never pays the model load).
+- Engine registry: config lists engines {name, command}. Switch = setting change ->
+  app kills child, spawns new engine. Restart IS the switch; no hot-swap.
+- Failure policy (fail loudly, no fallback): engine crash or 30 s no-reply ->
+  visible error in the popup, app restarts the engine, resubmits the in-flight chunk
+  once; a second consecutive failure stays on screen until a human acts.
+- The engine never sees: popup state, history, clipboard, VAD, anything but a WAV
+  path and a language. The app never sees: model internals.
+
+## 5. Popup
+
+Vertical layout, top to bottom:
+- button band: [mic toggle] [copy] [inject] [abort ✕]
+- growing text: Gtk.TextView, editable — the correction buffer
+- mic button (also mirrors state color; the ONLY control duplicated with the band,
+  because it is the most-used action)
+- history: Gtk.ListBox below
+
+Window: movable and resizable (native GTK), geometry saved on configure-event,
+restored at startup. Content grows with text, scrolls past N lines.
+
+States: `hidden` -> `listening` (mic on) -> `flushing` (mic stopped, whisper pending)
+-> `editing` (mic off, text editable). Also `error` overlay (engine failure).
+
+Events and actions:
+- TOGGLE (hotkey): hidden -> listening (show popup, start mic). Popup visible ->
+  mic toggle (listening <-> flushing/editing). One key, state-dependent.
+- MIC_BUTTON: same as TOGGLE's second role.
+- KEY (see section 6): only when listening.
+- FOCUS_OUT: see section 6.
+- ABORT (Esc): see section 7.
+- COPY: fragment text -> clipboard now.
+
+## 6. Dictation flow — edge rules
+
+Typed-key flush (mic on):
+- ONLY printable characters + Backspace stop the mic. Modifiers, arrows, Ctrl-combos
+  pass through untouched (arrowing into position to fix a word must not kill the mic).
+- On a stopping key: consume the event, stop mic + cut capture (audio ends at
+  keypress), await engine reply, insert utterance text at the cursor, THEN apply the
+  key (printable: insert char; Backspace: delete before cursor). The block is paid
+  once per dictation segment, bounded by one utterance (~0.5-1.5 s on CPU).
+- Accepted tradeoff (zontalk model): no review gate on flush — a garbage recognition
+  lands in the text and is corrected by hand. The popup editability IS the gate.
+- Cursor moved by mouse mid-utterance is legal: text inserts at the cursor at flush
+  time.
+
+Chunking: silence timer in config (default 800 ms; 0 = OFF = zontalk single-utterance
+mode — one utterance per mic session, text appears at flush). With VAD ON, ~silence-ms
+below threshold ends an utterance; minimum chunk length guards against clicks.
+Manual stop (mic button, stopping key, dismissal) is a forced utterance boundary.
+Audio cut mid-word may clip the final word of a segment — physics, bounded, accepted.
+
+Focus-out dismissal:
+- On FOCUS_OUT: stop mic, flush pending audio, autosave, hide window (hide, never
+  destroy — geometry and scroll survive, no show latency).
+- The mic NEVER survives hiding: recording with no visible UI is a trust violation.
+- Cinnamon is expected to return focus to the previous window when the popup hides;
+  the spec carries an acceptance test; if not, force with xdotool windowactivate.
+
+Clipboard:
+- Delivery = user presses Ctrl+V in the target window. No synthetic keystrokes.
+- At popup OPEN, the current clipboard is snapshotted (text only; non-text
+  snapshot = marker, restore unsupported and stated) and stored as an auto-fragment
+  in the history. The clobbered clipboard is never lost.
+- X clipboard ownership: the resident app owns the clipboard after setting it.
+
+## 7. Abort (Esc)
+
+Delete the live fragment (autosave would resurrect it otherwise), restore the
+pre-session clipboard snapshot, hide, focus back to the previous window. A full
+clean undo of the session.
+
+## 8. History
+
+- Storage: JSON, ~/.local/share/voxclip/history.json. Live fragment = top entry,
+  updated by BOTH the mic path and manual edits, autosaved (debounced 300 ms).
+  Dismissal and crash cost nothing — the fragment always exists on disk.
+- Any non-abort close finalizes the fragment (immutable history entry).
+- One popup session = one fragment; mic toggles append inside it (section 8 rule).
+- Cap: 100 entries (zontalk number), oldest dropped.
+- Row actions: click = INJECT at cursor (primary action, one-gesture rule; edges:
+  terminal target -> paste mode, no previous window -> copy + visible note, inject
+  closes the popup). Small trailing buttons [edit] (load into the live editor) and
+  [copy] (fragment -> clipboard). Rows are unselectable (copyable doctrine).
+
+## 9. Inject at cursor (explicit action)
+
+Close popup -> focus returns to previous window -> `xdotool type` the fragment.
+- Terminals: if the previous window's WM_CLASS is a terminal, inject by clipboard
+  paste instead (bracketed paste protects) — or refuse loudly. NEVER type multiline
+  text into a terminal (that executes lines).
+- Non-text fragment: action disabled.
+- xdotool absent: action present, click = loud error (fail at use, not at boot —
+  the clipboard path stays fully functional without xdotool).
+
+## 10. Settings
+
+~/.config/voxclip/config.json: engine selection, model name/path, language (default
+fr), VAD threshold/silence ms, history cap, hotkey hint. Hotkey itself = Cinnamon
+custom shortcut (the OS panel IS the settings UI for the key; the spec documents the
+bind). Every added/changed setting follows the zontalk settings-version + migrate
+rule if a GUI appears later; v1 settings are file-only.
+
+## 11. Build / install
+
+- gjs (apt), pw-cat (PipeWire, stock), xdotool (apt).
+- Engine #1: whisper.cpp built from source (plain C++, no deps) + voxclip's C wrapper
+  (~150-200 lines: whisper_init_from_file once, JSONL loop, whisper_full per chunk).
+- Model: whisper small q5_0 (~180 MB) downloaded once to
+  ~/.local/share/voxclip/models/.
+- Autostart: .desktop launching the app at login; engine spawns and warms at login.
+
+## 12. Acceptance card
+
+- Geometry (position+size) survives hide/show, restart, reboot.
+- Crash survival: kill -9 the app mid-dictation -> live fragment intact on disk.
+- Engine kill -9 mid-request -> error visible, engine restarted, chunk resubmitted
+  once, second failure stays on screen.
+- Key-flush ordering: type during dictation -> text lands BEFORE the typed char, at
+  the cursor position; arrows/modifiers never stop the mic.
+- Focus-loss dismissal: mic stops, fragment saved, clipboard intact, paste works in
+  the previously focused app.
+- Abort: fragment gone, pre-session clipboard restored, focus returned.
+- Inject: works in an editor; refuses/pastes in a terminal; loud error without
+  xdotool.
+- Latency budget measured and printed (per-run counters, doctrine rule 7):
+  F9->mic ready, utterance end -> text in popup (target < 1.5 s for small-q5).
+- Whisper contract test: a fixed WAV fixture transcribed against a pinned model ->
+  known text (self-compatibility is verified, not remembered).
+
+## 13. Decisions
+
+SETTLED (owner, 2026-12-19):
+1. LICENSE: GPL-3.0-or-later.
+2. NAME: voxclip. Repo ~/dev/voxclip, public upstream github.com/mgurzixo/voxclip.
+   All registries clean (.org free, npm free, apt free, no GitHub collision).
+3. Clipboard snapshot: text only. Flow confirmed: [edit] the snapshot fragment +
+   dictate (insertion at cursor) composes old clipboard text with new dictation.
+4. History row click = inject at cursor ([edit]/[copy] as small trailing buttons).
+5. VAD: config silence timer, default 800 ms, 0 = OFF (zontalk single-utterance mode).
+6. Default geometry: ~420x360 px, centered first run.
+
+OPEN (owner):
+7. Terminal inject: paste mode (recommended: set clipboard + simulate Ctrl+V —
+   inject is then exactly as safe as the user's own paste; bracketed paste inserts
+   into the readline buffer instead of executing lines) vs refuse loudly.
