@@ -7,6 +7,7 @@
  */
 
 const { Gio, GLib } = imports.gi;
+const System = imports.system;
 
 const cmd = ARGV[0] || 'toggle';
 if (!['toggle', 'show', 'hide'].includes(cmd)) {
@@ -25,4 +26,4 @@ try {
   System.exit(1);
 }
 conn.get_output_stream().write_all(new TextEncoder().encode(cmd + '\n'), null);
-conn.close();
+conn.close(null);

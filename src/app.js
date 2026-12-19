@@ -10,6 +10,8 @@
 
 imports.gi.versions.Gtk = '3.0';
 const { Gtk, Gio, GLib, Gdk, GObject } = imports.gi;
+const GLibUnix = imports.gi.GLibUnix;
+const System = imports.system;
 
 /* ---------------- constants (spec §5, §6, §13) ---------------- */
 
@@ -31,7 +33,8 @@ const HISTORY_FILE = GLib.build_filenamev([DATA_DIR, 'history.json']);
 const GEOMETRY_FILE = GLib.build_filenamev([CONFIG_DIR, 'window.json']);
 const TMP_DIR = GLib.build_filenamev([DATA_DIR, 'tmp']);
 const SOCK_PATH = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'voxclip.sock']);
-const REPO_BIN = GLib.build_filenamev([GLib.path_get_dirname(GLib.get_current_dir()), 'bin']);
+const SCRIPT_DIR = GLib.path_get_dirname(new Error().fileName); // this file's dir, not cwd
+const REPO_BIN = GLib.build_filenamev([SCRIPT_DIR, '..', 'bin']);
 const DEFAULTS = {
   engine: {
     command: GLib.build_filenamev([REPO_BIN, 'voxclip-engine-parakeet']),
@@ -45,25 +48,24 @@ const DEFAULTS = {
 
 let config = null;
 
+/* Read a JSON file. Returns null when the file does not exist (normal first-run
+ * case). Corrupt JSON is NEVER swallowed: print + exit, because continuing would
+ * risk overwriting user data (history) with defaults. */
+function readJsonFile(path) {
+  if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return null;
+  const [, raw] = GLib.file_get_contents(path);
+  try {
+    return JSON.parse(new TextDecoder().decode(raw));
+  } catch (e) {
+    printerr(`voxclip: ${path} is not valid JSON — fix or remove it (${e.message})\n`);
+    System.exit(1);
+  }
+}
+
 function loadConfig() {
   config = JSON.parse(JSON.stringify(DEFAULTS));
-  try {
-    let [ok, data] = GLib.file_get_contents(CONFIG_FILE);
-    if (ok) JSON.parse(data instanceof Uint8Array ? new TextDecoder().decode(data) : data.toString());
-  } catch (e) {
-    if (e.matches && e.matches(GLib.Error) && e.code === Gio.IOErrorEnum.NOT_FOUND) return; // no file: defaults
-    if (e.message && e.message.includes('Unexpected')) {
-      logError(new Error(`config ${CONFIG_FILE} is not valid JSON: ${e.message}`));
-      return;
-    }
-    if (e instanceof SyntaxError) { logError(new Error(`config ${CONFIG_FILE}: ${e.message}`)); return; }
-    return; // missing file
-  }
-  try {
-    const [ok, raw] = GLib.file_get_contents(CONFIG_FILE);
-    const fileConfig = JSON.parse(new TextDecoder().decode(raw));
-    deepMerge(config, fileConfig);
-  } catch (e) { logError(new Error('config load: ' + e.message)); }
+  const fileConfig = readJsonFile(CONFIG_FILE);
+  if (fileConfig) deepMerge(config, fileConfig);
 }
 
 function deepMerge(target, src) {
@@ -146,14 +148,13 @@ function persistHistory() {
 }
 
 function loadHistory() {
-  try {
-    const [ok, raw] = GLib.file_get_contents(HISTORY_FILE);
-    if (ok) {
-      const arr = JSON.parse(new TextDecoder().decode(raw));
-      if (Array.isArray(arr)) S.history = arr;
+  const arr = readJsonFile(HISTORY_FILE);
+  if (arr !== null) {
+    if (!Array.isArray(arr)) {
+      printerr(`voxclip: ${HISTORY_FILE} must be a JSON array — fix or remove it\n`);
+      System.exit(1);
     }
-  } catch (e) {
-    if (!(e.message && e.message.includes('not found'))) logError(new Error('history load: ' + e.message));
+    S.history = arr;
   }
   if (S.history.length) {
     S.fragSeq = Math.max(...S.history.map(h => h.id || 0));
@@ -189,7 +190,10 @@ function rebuildHistoryUI() {
 
 /* ---------------- clipboard (spec §6) ---------------- */
 
-function getClipboard() { return Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD); }
+function getClipboard() {
+  // Gdk.SELECTION_CLIPBOARD is not exposed in GJS — intern the atom directly
+  return Gtk.Clipboard.get(Gdk.Atom.intern('CLIPBOARD', false));
+}
 
 function setClipboard(text) {
   getClipboard().set_text(text, -1);
@@ -283,15 +287,12 @@ function buildUI() {
 }
 
 function applyGeometry() {
-  try {
-    const [ok, raw] = GLib.file_get_contents(GEOMETRY_FILE);
-    if (ok) {
-      const g = JSON.parse(new TextDecoder().decode(raw));
-      window.resize(g.w, g.h);
-      window.move(g.x, g.y);
-      return;
-    }
-  } catch (e) { /* first run: no geometry yet */ }
+  const g = readJsonFile(GEOMETRY_FILE);
+  if (g && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.w) && Number.isFinite(g.h)) {
+    window.resize(g.w, g.h);
+    window.move(g.x, g.y);
+    return;
+  }
   window.set_position(Gtk.WindowPosition.CENTER);
 }
 
@@ -311,14 +312,15 @@ function scheduleGeomSave() {
 
 function showPopup() {
   // capture previous window BEFORE we take focus
-  runXdo(['getactivewindow'], out => {
+  const out = runXdo(['getactivewindow']);
+  if (out !== null) {
     S.prevWindowId = out.trim();
+    S.prevWindowIsTerminal = false;
     if (S.prevWindowId && S.prevWindowId !== '0x0') {
-      runXdo(['getwindowclassname', S.prevWindowId], cls => {
-        S.prevWindowIsTerminal = TERMINAL_WM_CLASSES.some(t => cls.toLowerCase().includes(t));
-      });
+      const cls = runXdo(['getwindowclassname', S.prevWindowId]);
+      if (cls !== null) S.prevWindowIsTerminal = TERMINAL_WM_CLASSES.some(t => cls.toLowerCase().includes(t));
     }
-  });
+  }
 
   S.fragSeq += 1;
   S.liveFragId = S.fragSeq;
@@ -335,7 +337,7 @@ function showPopup() {
     if (S.history.length > config.historyCap) S.history.length = config.historyCap;
   }
 
-  textBuf.set_text('');
+  textBuf.set_text('', -1);
   rebuildHistoryUI();
   window.present();
   startMic();
@@ -375,7 +377,7 @@ function abortSession() {
 
 function loadEntryIntoEditor(entry) {
   S.liveFragId = entry.id;
-  textBuf.set_text(entry.text);
+  textBuf.set_text(entry.text, -1);
   window.present();
 }
 
@@ -411,7 +413,7 @@ function stopMic(flushTail) {
   micToggle.active = false;
   const proc = captureProc;
   captureProc = null;
-  if (proc) { proc.force_exit(); proc = null; }
+  if (proc) proc.force_exit();
   if (flushTail && pcmBuffer.length >= config.vad.minChunkMs * 16) emitChunk();
   S.flushing = S.pending.size > 0;
   if (flushTail && S.pending.size === 0) drainKeyQueue();
@@ -450,12 +452,14 @@ function processPcm(s16) {
     } else {
       if (!silenceSince) silenceSince = now;
     }
-    // accumulate samples
+    // accumulate samples; before speech starts keep only a 300 ms pre-roll
     const cur = pcmBuffer;
     const merged = new Int16Array(cur.length + block);
     merged.set(cur, 0);
     merged.set(s16.subarray(i, i + block), cur.length);
-    pcmBuffer = merged;
+    pcmBuffer = (!speechStartedAt && !speaking && merged.length > 4800)
+      ? merged.slice(merged.length - 4800)
+      : merged;
     // silence split
     if (config.vad.silenceMs > 0 && speechStartedAt && silenceSince && now - silenceSince >= config.vad.silenceMs) {
       emitChunk();
@@ -469,6 +473,7 @@ function emitChunk() {
   const name = `chunk-${String(S.chunkSeq).padStart(6, '0')}.wav`;
   const path = GLib.build_filenamev([TMP_DIR, name]);
   writeWav(path, pcmBuffer);
+  log(`voxclip: chunk ${S.chunkSeq} ${Math.round(pcmBuffer.length / 16)} ms`);
   pcmBuffer = new Int16Array(0);
   speechStartedAt = 0;
   silenceSince = 0;
@@ -527,7 +532,7 @@ function applyStoppingKey(keyval, state) {
       }
     }
   } else if (ch !== 0 && ch >= 32) {
-    textBuf.insert_at_cursor(String.fromCodePoint(ch));
+    textBuf.insert_at_cursor(String.fromCodePoint(ch), -1);
   }
 }
 
@@ -609,7 +614,7 @@ function insertUtterance(fragId, text) {
   if (S.liveFragId === fragId && window.get_visible()) {
     const cur = textBuf.text;
     const needsSpace = cur.length && !/\s$/.test(cur) && text.length && !/^\s/.test(text);
-    textBuf.insert_at_cursor((needsSpace ? ' ' : '') + text);
+    textBuf.insert_at_cursor((needsSpace ? ' ' : '') + text, -1);
   } else {
     const needsSpace = f.text.length && !/\s$/.test(f.text) && text.length;
     f.text += (needsSpace ? ' ' : '') + text;
@@ -646,9 +651,10 @@ function inject(text) {
   GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
     if (S.prevWindowIsTerminal) {
       setClipboard(text);
-      runXdo(['key', '--clearmodifiers', 'ctrl+v'], null, () => showError('Pasted into terminal (bracketed paste).'));
+      runXdo(['key', '--clearmodifiers', 'ctrl+v']);
     } else if (S.prevWindowId && S.prevWindowId !== '0x0') {
-      runXdo(['type', '--clearmodifiers', '--delay', '0', text], null, () => {});
+      // --delay 10: xdotool's unicode keysym remap silently drops chars (é…) at delay 0
+      runXdo(['type', '--clearmodifiers', '--delay', '10', text]);
     } else {
       setClipboard(text);
       showError('No target window — copied to clipboard instead.');
@@ -657,28 +663,20 @@ function inject(text) {
   });
 }
 
-function runXdo(args, onOut, onErr) {
+function runXdo(args) {
+  // Synchronous on purpose: xdotool round-trips are milliseconds and the
+  // popup show path needs the answer immediately. Returns stdout or null
+  // (failure is loud via fail()).
   try {
-    const proc = Gio.Subprocess.new(['xdotool', ...args], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
-    proc.wait_check_async(null, (p, res) => {
-      let ok = false;
-      try { ok = p.wait_check_finish(res); } catch (e) { ok = false; }
-      if (!ok) {
-        let err = '';
-        try {
-          const [, stderr] = p.communicate_utf8(null, null);
-          if (stderr) err = stderr.trim();
-        } catch (e2) {}
-        const msg = 'xdotool failed: ' + (err || 'unknown error');
-        if (onErr) onErr(msg); else showError(msg);
-      } else if (onOut) {
-        try {
-          const [stdout] = p.communicate_utf8(null, null);
-          onOut(stdout || '');
-        } catch (e) { fail('xdotool output read failed', e); }
-      } else if (onErr) onErr(null);
-    });
-  } catch (e) { fail('cannot spawn xdotool (installed?)', e); }
+    const proc = Gio.Subprocess.new(['xdotool', ...args],
+      Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
+    const [ok, out, err] = proc.communicate_utf8(null, null);
+    if (!ok) throw new Error((err || '').trim() || 'non-zero exit');
+    return out || '';
+  } catch (e) {
+    fail('xdotool ' + args.join(' ') + ': ' + e.message);
+    return null;
+  }
 }
 
 /* ---------------- socket server (hotkey client) ---------------- */
@@ -740,6 +738,6 @@ loadHistory();
 buildUI();
 startEngine();
 startSocketServer();
-GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, 15, () => { shutdown(); return false; });
+GLibUnix.signal_add_full(GLib.PRIORITY_DEFAULT, 15, () => { shutdown(); return false; });
 log('voxclip resident started (socket ' + SOCK_PATH + ')');
 Gtk.main();
