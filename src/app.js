@@ -65,9 +65,8 @@ const TMP_DIR = GLib.build_filenamev([DATA_DIR, 'tmp']);
 const SOCK_PATH = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'voxclip.sock']);
 // ESM (gjs -m) gives fileName as a file:// URL; classic mode gives a path.
 const SCRIPT_FILE = new Error().fileName;
-const SCRIPT_DIR = SCRIPT_FILE.startsWith('file://')
-  ? GLib.filename_from_uri(SCRIPT_FILE)[0] // returns [path, host]
-  : GLib.path_get_dirname(SCRIPT_FILE);
+const SCRIPT_PATH = SCRIPT_FILE.startsWith('file://') ? GLib.filename_from_uri(SCRIPT_FILE)[0] : SCRIPT_FILE;
+const SCRIPT_DIR = GLib.path_get_dirname(SCRIPT_PATH);
 const REPO_BIN = GLib.build_filenamev([SCRIPT_DIR, '..', 'bin']);
 const DEFAULTS = {
   engine: {
