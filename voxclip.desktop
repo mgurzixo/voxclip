@@ -2,6 +2,6 @@
 Type=Application
 Name=voxclip
 Comment=Local voice dictation (resident popup)
-Exec=gjs %h/dev/voxclip/src/app.js
+Exec=gjs -m %h/dev/voxclip/src/app.js
 Icon=audio-input-microphone
 X-GNOME-Autostart-enabled=true

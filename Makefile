@@ -50,9 +50,10 @@ $(MODEL_DIR)/tokens.txt:
 
 model: $(MODEL_DIR)/tokens.txt ## download + extract the Parakeet model (once)
 
-test: engine model ## engine contract test (spec §12): handshake, known French text, silence, error reply
-	@echo "== test: engine contract fixture"
+test: engine model ## engine contract test (spec §12) + core unit tests (node --test)
+	@echo "== test: engine contract fixture + core unit tests"
 	bash scripts/test-contract.sh
+	node --test test/core.test.mjs
 
 client: ## install the hotkey client -> ~/.local/bin/voxclip
 	@echo "== client: $(PREFIX)/bin/$(APP)"
@@ -60,7 +61,7 @@ client: ## install the hotkey client -> ~/.local/bin/voxclip
 
 run: ## run the resident app (gjs src/app.js)
 	@echo "== run: gjs src/app.js"
-	gjs src/app.js
+	gjs -m src/app.js
 
 install: engine model client ## autostart .desktop + data dirs + hotkey instructions
 	@echo "== install: autostart + dirs"

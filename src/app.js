@@ -3,13 +3,38 @@
  * voxclip — local voice dictation for Linux. Resident popup app.
  * Spec: doc/spec-voxclip.md. GPL-3.0-or-later.
  *
- * One resident process: GTK3 popup + engine child (JSONL contract §4) +
+ * ONE resident process: GTK3 popup + engine child (JSONL contract §4) +
  * parec capture child per mic session. Global hotkey = Cinnamon shortcut
  * running `voxclip toggle`, which writes one line to the unix socket.
+ * Pure logic (VAD reducer, token filter, WAV encoder) lives in src/lib/core.js,
+ * shared with node --test (test/core.test.mjs).
+ *
+ * ── TABLE OF CONTENTS ────────────────────────────────────────────────────
+ *   constants & config      APP_*, DEFAULTS, readJsonFile, loadConfig
+ *   state                   S (session flags), module lets (audio, widgets)
+ *   logging                 fail, showError
+ *   WAV writing             writeWav (bytes from core.js)
+ *   history                 scheduleSave, persistHistory, loadHistory, rebuildHistoryUI
+ *   clipboard               getClipboard, setClipboard
+ *   popup UI                buildUI, applyGeometry, scheduleGeomSave, showPopup,
+ *                           focusPopup, requestMicStart, dismiss, loadEntryIntoEditor
+ *   mic & capture           onMicToggled, setMicVisual, startMic, stopMic,
+ *                           readCaptureChunk, processPcm (VAD from core.js), emitChunk
+ *   re-decode & requests    redecodeSession, submitTranscribe, drainKeyQueue
+ *   keyboard                onKeyPress, applyStoppingKey
+ *   engine                  startEngine, readEngineLine, onEngineLine,
+ *                           insertUtterance, resubmitAfterRestart, restartEngine
+ *   inject & xdotool        inject, runXdo, pointerOverPopupFrame, runCmd
+ *   socket & commands       startSocketServer, handleClientCmd
+ *   about & docs            showAbout, showDoc
+ *   lifecycle               ensureDirs, shutdown, main
+ * ─────────────────────────────────────────────────────────────────────────
  */
 
+import { vadStep, freshVadState, epsFor, tokenFilter, wavBytes } from './lib/core.js';
+
 imports.gi.versions.Gtk = '3.0';
-const { Gtk, Gio, GLib, Gdk, GObject } = imports.gi;
+const { Gtk, Gio, GLib, Gdk } = imports.gi;
 const GdkPixbuf = imports.gi.GdkPixbuf;
 const GLibUnix = imports.gi.GLibUnix;
 const System = imports.system;
@@ -38,7 +63,11 @@ const HISTORY_FILE = GLib.build_filenamev([DATA_DIR, 'history.json']);
 const GEOMETRY_FILE = GLib.build_filenamev([CONFIG_DIR, 'window.json']);
 const TMP_DIR = GLib.build_filenamev([DATA_DIR, 'tmp']);
 const SOCK_PATH = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'voxclip.sock']);
-const SCRIPT_DIR = GLib.path_get_dirname(new Error().fileName); // this file's dir, not cwd
+// ESM (gjs -m) gives fileName as a file:// URL; classic mode gives a path.
+const SCRIPT_FILE = new Error().fileName;
+const SCRIPT_DIR = SCRIPT_FILE.startsWith('file://')
+  ? GLib.filename_from_uri(SCRIPT_FILE)[0] // returns [path, host]
+  : GLib.path_get_dirname(SCRIPT_FILE);
 const REPO_BIN = GLib.build_filenamev([SCRIPT_DIR, '..', 'bin']);
 const DEFAULTS = {
   engine: {
@@ -111,10 +140,7 @@ let lastToggleMs = 0;
 let pcmBuffer = new Int16Array(0);       // current utterance samples
 let sessionBlocks = [];                  // rolling audio history for the left context
 let chunkStartIdx = 0;                   // sessionBlocks index where the current chunk begins
-let pcmHadSpeech = false;                // VAD gate: silence-only buffers are never transcribed
-let noiseFloor = 0.05;
-let speakingBlocks = 0;                  // consecutive above-threshold 20 ms blocks
-let silenceSince = 0, speechStartedAt = 0;
+let V = freshVadState();                 // VAD state — src/lib/core.js (unit-tested)
 let captured = 0; // total ms captured in current mic session
 
 /* ---------------- logging (fail loudly, never silent) ---------------- */
@@ -133,17 +159,7 @@ function showError(msg) {
 /* ---------------- WAV writing (contract §4: 16k mono s16) ---------------- */
 
 function writeWav(path, samples) {
-  const n = samples.length;
-  const buf = new Uint8Array(44 + n * 2);
-  const dv = new DataView(buf.buffer);
-  const wstr = (o, s) => { for (let i = 0; i < s.length; i++) buf[o + i] = s.charCodeAt(i); };
-  wstr(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); wstr(8, 'WAVE');
-  wstr(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
-  dv.setUint16(22, 1, true); dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true);
-  dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
-  wstr(36, 'data'); dv.setUint32(40, n * 2, true);
-  for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, samples[i], true);
-  GLib.file_set_contents(path, buf);
+  GLib.file_set_contents(path, wavBytes(samples)); // encoding logic: src/lib/core.js (unit-tested)
 }
 
 /* ---------------- history (spec §8) ---------------- */
@@ -478,10 +494,7 @@ function startMic() {
   setMicVisual(true);
   S.flushing = false;
   pcmBuffer = new Int16Array(0);
-  pcmHadSpeech = false;
-  noiseFloor = 0.05;
-  silenceSince = 0;
-  speechStartedAt = 0;
+  V = freshVadState();
   captured = 0;
   const launcher = new Gio.SubprocessLauncher({ flags: Gio.SubprocessFlags.STDOUT_PIPE });
   try {
@@ -537,47 +550,30 @@ function processPcm(s16) {
     for (let j = i; j < i + block; j++) { const v = s16[j] / 32768; sum += v * v; }
     const rms = Math.sqrt(sum / block);
     captured += blockMs;
-    if (rms < noiseFloor) noiseFloor = noiseFloor * 0.999 + rms * 0.001;
-    const thresh = Math.max(noiseFloor * config.vad.rmsFactor, config.vad.minRms);
-    const speaking = rms > thresh;
-    const now = captured;
-    if (speaking) {
-      speakingBlocks += 1;
-      if (speakingBlocks >= config.vad.speechMinBlocks) { // sustained, not a spike
-        if (!speechStartedAt) speechStartedAt = now;
-        silenceSince = 0;
-        pcmHadSpeech = true;
-      }
-    } else {
-      speakingBlocks = 0;
-      if (!silenceSince) silenceSince = now;
-    }
+    const step = vadStep(V, rms, captured, config.vad);
     // accumulate samples; before speech starts keep only a 300 ms pre-roll
     const cur = pcmBuffer;
     const merged = new Int16Array(cur.length + block);
     merged.set(cur, 0);
     merged.set(s16.subarray(i, i + block), cur.length);
-    pcmBuffer = (!speechStartedAt && !speaking && merged.length > 4800)
+    pcmBuffer = (!V.speechStartedAt && !step.speaking && merged.length > 4800)
       ? merged.slice(merged.length - 4800)
       : merged;
-    // silence split
-    if (config.vad.silenceMs > 0 && speechStartedAt && silenceSince && now - silenceSince >= config.vad.silenceMs) {
-      emitChunk();
-    }
+    if (step.emit) emitChunk(); // silence split
   }
 }
 
 function emitChunk() {
   // VAD gate: a buffer with no detected speech is dropped, never transcribed —
   // silence-only chunks make Parakeet hallucinate filler ("yeah", "thank you").
-  if (!pcmHadSpeech) {
+  if (!V.hadSpeech) {
     pcmBuffer = new Int16Array(0);
-    speechStartedAt = 0;
-    silenceSince = 0;
+    V.speechStartedAt = 0;
+    V.silenceSince = 0;
     chunkStartIdx = sessionBlocks.length;
     return;
   }
-  if (pcmBuffer.length < config.vad.minChunkMs * 16) { pcmBuffer = new Int16Array(0); speechStartedAt = 0; silenceSince = 0; pcmHadSpeech = false; chunkStartIdx = sessionBlocks.length; return; }
+  if (pcmBuffer.length < config.vad.minChunkMs * 16) { pcmBuffer = new Int16Array(0); V.speechStartedAt = 0; V.silenceSince = 0; V.hadSpeech = false; chunkStartIdx = sessionBlocks.length; return; }
   S.chunkSeq += 1;
   const name = `chunk-${String(S.chunkSeq).padStart(6, '0')}.wav`;
   const path = GLib.build_filenamev([TMP_DIR, name]);
@@ -598,9 +594,9 @@ function emitChunk() {
   S.sessionChunks += 1;
   log(`voxclip: chunk ${S.chunkSeq} ${Math.round(pcmBuffer.length / 16)} ms (+${Math.round(leftSec * 10) / 10}s ctx)`); // kept in prod: VAD-tuning diagnostic
   pcmBuffer = new Int16Array(0);
-  pcmHadSpeech = false;
-  speechStartedAt = 0;
-  silenceSince = 0;
+  V.hadSpeech = false;
+  V.speechStartedAt = 0;
+  V.silenceSince = 0;
   chunkStartIdx = sessionBlocks.length;
   submitTranscribe(path, { leftSec });
   // Progressive full-context re-decode (owner design 2026-12-19): at every VAD
@@ -649,6 +645,7 @@ function submitTranscribe(path, opts = {}) {
   const f = liveFrag();
   const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ENGINE_TIMEOUT_MS, () => {
     onError(`engine gave no reply for chunk ${id} within ${ENGINE_TIMEOUT_MS / 1000}s`);
+    if (S.redecodeInFlight === id) S.redecodeInFlight = 0; // never wedge the coalescing guard
     S.pending.delete(id);
     restartEngine();
     return false;
@@ -836,20 +833,14 @@ function onEngineLine(text) {
       }
       let text = msg.text || '';
       if (r.leftSec > 0) {
-        // keep only tokens PAST the left-context zone (timestamps in seconds);
-        // eps ≈ a word: tokens starting just before the boundary belong to a
-        // word that straddles it (mid-word manual mic stops). VAD splits have
-        // ≥silenceMs of silence before the boundary, so no duplication there.
-        if (!Array.isArray(msg.tokens) || !Array.isArray(msg.timestamps)) {
+        // keep only tokens PAST the left-context zone — src/lib/core.js (unit-tested)
+        const filtered = tokenFilter(msg.tokens, msg.timestamps, r.leftSec, epsFor(config.vad.silenceMs));
+        if (filtered === null) {
           showError('Engine reply lacks tokens/timestamps — cannot strip the left context (reply dropped).');
           drainKeyQueue();
           return;
         }
-        const eps = Math.min(0.35, Math.max(0.05, config.vad.silenceMs / 1000));
-        text = msg.tokens
-          .filter((_, i) => msg.timestamps[i] >= r.leftSec - eps)
-          .join('')
-          .trim();
+        text = filtered;
       }
       insertUtterance(r.fragId, text);
     }
@@ -882,7 +873,10 @@ function resubmitAfterRestart() {
     S.pending.delete(id);
     if (!r.retried) { r.retried = true; resubmitQueue.push(r); n++; }
   }
-  for (const r of resubmitQueue) { submitTranscribe(r.wav, { leftSec: r.leftSec, redecode: r.redecode, fragId: r.fragId }); }
+  for (const r of resubmitQueue) {
+    const newId = submitTranscribe(r.wav, { leftSec: r.leftSec, redecode: r.redecode, fragId: r.fragId });
+    if (r.autoRedecode) S.redecodeInFlight = newId; // follow the pass to its new request id
+  }
   resubmitQueue = [];
   if (n) showError(`Engine restarted; resubmitted ${n} chunk(s).`);
 }
