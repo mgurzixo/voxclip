@@ -46,7 +46,7 @@ const DEFAULTS = {
     threads: 4,
   },
   language: 'fr',
-  vad: { silenceMs: 350, minChunkMs: 300, rmsFactor: 4.0, minRms: 0.002, speechMinBlocks: 10 }, // sensitivity (owner 2026-12-19: too many filler "Yeah"): 200 ms sustained above a 4x floor — noise bursts don't pass, real speech easily does
+  vad: { silenceMs: 350, minChunkMs: 250, rmsFactor: 4.0, minRms: 0.002, speechMinBlocks: 10, leftContextSec: 6.0 }, // leftContextSec: audio sent BEFORE each chunk (NeMo buffered-inference technique) — decouples latency from accuracy; tokens before the context zone are dropped via timestamps
   historyCap: HISTORY_CAP,
 };
 
@@ -103,6 +103,8 @@ let engineProc = null, engineStdin = null, captureProc = null, captureStream = n
 let saveTimer = 0, geomTimer = 0;
 let lastToggleMs = 0;
 let pcmBuffer = new Int16Array(0);       // current utterance samples
+let sessionBlocks = [];                  // rolling audio history for the left context
+let chunkStartIdx = 0;                   // sessionBlocks index where the current chunk begins
 let pcmHadSpeech = false;                // VAD gate: silence-only buffers are never transcribed
 let noiseFloor = 0.05;
 let speakingBlocks = 0;                  // consecutive above-threshold 20 ms blocks
@@ -377,6 +379,8 @@ function showPopup() {
   }
 
   textBuf.set_text('', -1);
+  sessionBlocks = [];
+  chunkStartIdx = 0;
   rebuildHistoryUI();
   window.present();
   textView.grab_focus(); // keys must reach the editor, not the mic button
@@ -506,7 +510,15 @@ function readCaptureChunk() {
 function processPcm(s16) {
   const blockMs = 20;
   const block = 16000 / 1000 * blockMs; // 320 samples
+  // rolling history bound: left context + generous margin (blocks of 20 ms)
+  const historyCapBlocks = Math.ceil((config.vad.leftContextSec + 4) * 50);
   for (let i = 0; i + block <= s16.length; i += block) {
+    sessionBlocks.push(s16.slice(i, i + block));
+    if (sessionBlocks.length > historyCapBlocks) {
+      const drop = sessionBlocks.length - historyCapBlocks;
+      sessionBlocks.splice(0, drop);
+      chunkStartIdx = Math.max(0, chunkStartIdx - drop);
+    }
     let sum = 0;
     for (let j = i; j < i + block; j++) { const v = s16[j] / 32768; sum += v * v; }
     const rms = Math.sqrt(sum / block);
@@ -548,22 +560,37 @@ function emitChunk() {
     pcmBuffer = new Int16Array(0);
     speechStartedAt = 0;
     silenceSince = 0;
+    chunkStartIdx = sessionBlocks.length;
     return;
   }
-  if (pcmBuffer.length < config.vad.minChunkMs * 16) { pcmBuffer = new Int16Array(0); speechStartedAt = 0; silenceSince = 0; pcmHadSpeech = false; return; }
+  if (pcmBuffer.length < config.vad.minChunkMs * 16) { pcmBuffer = new Int16Array(0); speechStartedAt = 0; silenceSince = 0; pcmHadSpeech = false; chunkStartIdx = sessionBlocks.length; return; }
   S.chunkSeq += 1;
   const name = `chunk-${String(S.chunkSeq).padStart(6, '0')}.wav`;
   const path = GLib.build_filenamev([TMP_DIR, name]);
-  writeWav(path, pcmBuffer);
-  log(`voxclip: chunk ${S.chunkSeq} ${Math.round(pcmBuffer.length / 16)} ms`); // kept in prod: VAD-tuning diagnostic (one line per utterance, negligible cost) — recreate a tuning session by watching `make run` output
+  // LEFT CONTEXT (NeMo buffered-inference technique): prepend the previous
+  // leftContextSec of session audio so the model sees a coherent stretch —
+  // decouples chunk length (latency) from accuracy. Only tokens PAST the
+  // context zone are kept (timestamps). WYSIWYP-safe: the improvement is in
+  // what gets transcribed live, nothing mutates after.
+  const ctxBlocks = Math.max(0, Math.min(chunkStartIdx, Math.round(config.vad.leftContextSec * 50)));
+  let leftSamples = 0;
+  for (let b = chunkStartIdx - ctxBlocks; b < chunkStartIdx; b++) leftSamples += sessionBlocks[b].length;
+  const wav = new Int16Array(leftSamples + pcmBuffer.length);
+  let off = 0;
+  for (let b = chunkStartIdx - ctxBlocks; b < chunkStartIdx; b++) { wav.set(sessionBlocks[b], off); off += sessionBlocks[b].length; }
+  wav.set(pcmBuffer, off);
+  writeWav(path, wav);
+  const leftSec = leftSamples / 16000;
+  log(`voxclip: chunk ${S.chunkSeq} ${Math.round(pcmBuffer.length / 16)} ms (+${Math.round(leftSec * 10) / 10}s ctx)`); // kept in prod: VAD-tuning diagnostic
   pcmBuffer = new Int16Array(0);
   pcmHadSpeech = false;
   speechStartedAt = 0;
   silenceSince = 0;
-  submitTranscribe(path);
+  chunkStartIdx = sessionBlocks.length;
+  submitTranscribe(path, { leftSec });
 }
 
-function submitTranscribe(path) {
+function submitTranscribe(path, opts = {}) {
   S.reqSeq += 1;
   const id = S.reqSeq;
   const req = { id, type: 'transcribe', wav: path, language: config.language };
@@ -575,7 +602,7 @@ function submitTranscribe(path) {
     restartEngine();
     return false;
   });
-  S.pending.set(id, { fragId: f ? f.id : null, wav: path, timer, retried: false });
+  S.pending.set(id, { fragId: f ? f.id : null, wav: path, timer, retried: false, leftSec: opts.leftSec || 0 });
   engineStdin.write_all(new TextEncoder().encode(line), null);
 }
 
@@ -732,7 +759,24 @@ function onEngineLine(text) {
       if (r.timer) GLib.source_remove(r.timer);
       S.pending.delete(msg.id);
       if (msg.error) { showError('Engine error: ' + msg.error); drainKeyQueue(); return; }
-      insertUtterance(r.fragId, msg.text || '');
+      let text = msg.text || '';
+      if (r.leftSec > 0) {
+        // keep only tokens PAST the left-context zone (timestamps in seconds);
+        // eps ≈ a word: tokens starting just before the boundary belong to a
+        // word that straddles it (mid-word manual mic stops). VAD splits have
+        // ≥silenceMs of silence before the boundary, so no duplication there.
+        if (!Array.isArray(msg.tokens) || !Array.isArray(msg.timestamps)) {
+          showError('Engine reply lacks tokens/timestamps — cannot strip the left context (reply dropped).');
+          drainKeyQueue();
+          return;
+        }
+        const eps = Math.min(0.35, Math.max(0.05, config.vad.silenceMs / 1000));
+        text = msg.tokens
+          .filter((_, i) => msg.timestamps[i] >= r.leftSec - eps)
+          .join('')
+          .trim();
+      }
+      insertUtterance(r.fragId, text);
     }
   }
 }
@@ -763,7 +807,7 @@ function resubmitAfterRestart() {
     S.pending.delete(id);
     if (!r.retried) { r.retried = true; resubmitQueue.push(r); n++; }
   }
-  for (const r of resubmitQueue) { submitTranscribe(r.wav); }
+  for (const r of resubmitQueue) { submitTranscribe(r.wav, { leftSec: r.leftSec }); }
   resubmitQueue = [];
   if (n) showError(`Engine restarted; resubmitted ${n} chunk(s).`);
 }

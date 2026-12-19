@@ -343,7 +343,20 @@ int main(int argc, char **argv) {
     printf("%ld", id);
     fputs(",\"text\":", stdout);
     print_json_string(stdout, text);
-    printf(",\"rtf\":%.3f}\n", rtf);
+    printf(",\"rtf\":%.3f", rtf);
+    /* tokens + timestamps: required by the app when a left context was sent
+     * (the app keeps only tokens past the context zone) */
+    fputs(",\"tokens\":[", stdout);
+    for (int32_t i = 0; i < result->count; i++) {
+      if (i) fputc(',', stdout);
+      print_json_string(stdout, result->tokens_arr[i] ? result->tokens_arr[i] : "");
+    }
+    fputs("],\"timestamps\":[", stdout);
+    for (int32_t i = 0; i < result->count; i++) {
+      if (i) fputc(',', stdout);
+      printf("%.2f", result->timestamps ? result->timestamps[i] : -1.0);
+    }
+    fputs("]}\n", stdout);
     fflush(stdout);
 
     SherpaOnnxDestroyOfflineRecognizerResult(result);
