@@ -81,12 +81,11 @@ Rules:
 ## 5. Popup
 
 Vertical layout, top to bottom:
-- button band: [mic toggle — THE single mic button] [copy] [inject] [abort ✕]
+- button band: [mic toggle — THE ONLY button; owner KISS rule 2026-12-19:
+  abort/copy/inject removed — WM close button closes, clipboard self-updates,
+  Ctrl+V pastes natively in the editor, history rows keep click=inject + edit/copy]
 - growing text: Gtk.TextView, editable — the correction buffer
 - history: Gtk.ListBox below
-
-(Owner rule 2026-12-19: the separate big "speak" band did more harm than good —
-ONE moving button, the mic toggle in the band.)
 
 Window: movable and resizable (native GTK), geometry saved on configure-event,
 restored at startup. Content grows with text, scrolls past N lines.
@@ -106,8 +105,6 @@ Events and actions:
   F9 is reserved for open/close).
 - KEY (see section 6): only when listening.
 - FOCUS_OUT: see section 6.
-- ABORT (Esc): see section 7.
-- COPY: fragment text -> clipboard now.
 
 ## 6. Dictation flow — edge rules
 
@@ -159,12 +156,13 @@ Clipboard:
   in the history. The clobbered clipboard is never lost.
 - X clipboard ownership: the resident app owns the clipboard after setting it.
 
-## 7. Abort (✕ abort button only)
+## 7. Abort — REMOVED (owner KISS rule 2026-12-19)
 
-Esc used to abort; since 2026-12-19 Esc = close (same as F9). Abort is the
-explicit button: delete the live fragment (autosave would resurrect it
-otherwise), restore the pre-session clipboard snapshot, hide, focus back to the
-previous window. A full clean undo of the session.
+No discard path. The WM close button / Esc / F9 all close-and-keep; a bad
+fragment simply sits in the history (fragments are tiny; the cap trims).
+Esc used to abort; abort used to be a button — both deleted with the band
+simplification. The clipboard snapshot fragment remains in history for
+[edit] + re-dictation composition.
 
 ## 8. History
 

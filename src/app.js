@@ -95,7 +95,7 @@ const S = {
   shuttingDown: false,
 };
 
-let window, micToggle, copyBtn, injectBtn, abortBtn, textView, textBuf, listBox, infoBar, infoLabel;
+let window, micToggle, textView, textBuf, listBox, infoBar, infoLabel;
 let engineProc = null, engineStdin = null, captureProc = null, captureStream = null;
 let saveTimer = 0, clipTimer = 0, geomTimer = 0;
 let lastToggleMs = 0;
@@ -237,13 +237,7 @@ function buildUI() {
 
   const band = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 4 });
   micToggle = new Gtk.ToggleButton({ label: '● mic' });
-  copyBtn = new Gtk.Button({ label: '⧉ copy' });
-  injectBtn = new Gtk.Button({ label: '⤓ inject' });
-  abortBtn = new Gtk.Button({ label: '✕ abort' });
   band.pack_start(micToggle, false, false, 0);
-  band.pack_start(copyBtn, false, false, 0);
-  band.pack_start(injectBtn, false, false, 0);
-  band.pack_start(abortBtn, false, false, 0);
   vbox.pack_start(band, false, false, 0);
 
   textBuf = new Gtk.TextBuffer();
@@ -260,9 +254,6 @@ function buildUI() {
   vbox.pack_start(sw2, false, false, 0);
 
   micToggle.connect('toggled', () => onMicToggled(micToggle.active));
-  copyBtn.connect('clicked', () => { const f = liveFrag(); if (f) { setClipboard(f.text); showError('Copied.'); } });
-  injectBtn.connect('clicked', () => { const f = liveFrag(); if (f) inject(f.text); });
-  abortBtn.connect('clicked', () => abortSession());
 
   textBuf.connect('changed', () => {
     const f = liveFrag();
@@ -438,26 +429,6 @@ function dismiss() {
     setClipboard(f.text);
   }
   persistHistory();
-  window.hide();
-}
-
-function abortSession() {
-  if (S.micOn) stopMic(false); // discard tail
-  ungrabKeyboard();
-  // drop pending replies for this fragment
-  for (const [id, r] of S.pending) {
-    if (r.fragId === S.liveFragId) { GLib.source_remove(r.timer); S.pending.delete(id); }
-  }
-  // actively delete the live fragment (autosave would resurrect it)
-  S.history = S.history.filter(h => h.id !== S.liveFragId);
-  // also remove the snapshot entry created this session (restore clipboard instead)
-  S.history = S.history.filter(h => !(h.kind === 'snapshot' && !h.done && h.text === S.snapshotText));
-  S.history = S.history.filter(h => !(h.kind === 'snapshot' && h.done && h.ts > Date.now() - 60000 && h.text === S.snapshotText && S.snapshotText !== null));
-  if (S.snapshotText !== null) setClipboard(S.snapshotText);
-  rebuildHistoryUI();
-  persistHistory();
-  S.liveFragId = null;
-  S.snapshotText = null;
   window.hide();
 }
 
