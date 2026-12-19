@@ -577,13 +577,20 @@ function onKeyPress(ev) {
   const [, keyval] = ev.get_keyval();
   const [, state] = ev.get_state();
   if (keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, even from inside the editor
+  const ctrl = (state & Gdk.ModifierType.CONTROL_MASK) !== 0;
+  const isPaste = ctrl && (keyval === Gdk.KEY_v || keyval === Gdk.KEY_V);
+  const isCut = ctrl && (keyval === Gdk.KEY_x || keyval === Gdk.KEY_X);
   const ch = Gdk.keyval_to_unicode(keyval);
-  const stopping = keyval === Gdk.KEY_Backspace || (ch !== 0 && ch >= 32 && !(state & Gdk.ModifierType.CONTROL_MASK));
+  // Stopping keys = anything that modifies the buffer: printable chars,
+  // Backspace, and the paste/cut combos (owner rule: typing stops the mic —
+  // paste REPLACES a selection, so late engine replies must land BEFORE it).
+  const stopping = keyval === Gdk.KEY_Backspace || isPaste || isCut ||
+    (ch !== 0 && ch >= 32 && !ctrl);
   if (!S.micOn) {
     if (stopping && S.flushing) { S.keyQueue.push({ keyval, state }); return true; }
     return false;
   }
-  if (!stopping) return false; // arrows/modifiers pass through
+  if (!stopping) return false; // arrows/modifiers/select-all/copy pass through
   // stopping key: consume, stop mic + flush, THEN apply (spec §6)
   S.keyQueue.push({ keyval, state });
   stopMic(true);
@@ -591,7 +598,7 @@ function onKeyPress(ev) {
 }
 
 function applyStoppingKey(keyval, state) {
-  const ch = Gdk.keyval_to_unicode(keyval);
+  const ctrl = (state & Gdk.ModifierType.CONTROL_MASK) !== 0;
   if (keyval === Gdk.KEY_Backspace) {
     const sel = textBuf.get_selection_bounds();
     if (sel[0]) textBuf.delete(sel[0], sel[1]);
@@ -602,8 +609,20 @@ function applyStoppingKey(keyval, state) {
         textBuf.delete(prev, iter);
       }
     }
-  } else if (ch !== 0 && ch >= 32) {
-    textBuf.insert_at_cursor(String.fromCodePoint(ch), -1);
+  } else if (ctrl && (keyval === Gdk.KEY_v || keyval === Gdk.KEY_V)) {
+    // manual paste: paste_clipboard() is not exposed in this GJS binding
+    const text = getClipboard().wait_for_text();
+    const sel = textBuf.get_selection_bounds();
+    if (sel[0]) textBuf.delete(sel[0], sel[1]); // paste replaces the selection
+    if (typeof text === 'string' && text.length) textBuf.insert_at_cursor(text, -1);
+  } else if (ctrl && (keyval === Gdk.KEY_x || keyval === Gdk.KEY_X)) {
+    const sel = textBuf.get_selection_bounds();
+    if (sel[0]) {
+      setClipboard(textBuf.get_text(sel[0], sel[1], false));
+      textBuf.delete(sel[0], sel[1]);
+    }
+  } else if (Gdk.keyval_to_unicode(keyval) >= 32) {
+    textBuf.insert_at_cursor(String.fromCodePoint(Gdk.keyval_to_unicode(keyval)), -1);
   }
 }
 

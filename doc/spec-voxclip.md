@@ -109,8 +109,11 @@ Events and actions:
 ## 6. Dictation flow — edge rules
 
 Typed-key flush (mic on):
-- ONLY printable characters + Backspace stop the mic. Modifiers, arrows, Ctrl-combos
-  pass through untouched (arrowing into position to fix a word must not kill the mic).
+- STOPPING keys = anything that MODIFIES the buffer: printable characters,
+  Backspace, and Ctrl+V / Ctrl+X (owner rule extended 2026-12-19: a paste
+  REPLACES a selection, so late engine replies must land BEFORE it).
+- Modifiers, arrows, Ctrl+A/Ctrl+C pass through untouched (arrowing into
+  position to fix a word must not kill the mic; a bare Shift must not).
 - On a stopping key: consume the event, stop mic + cut capture (audio ends at
   keypress), await engine reply, insert utterance text at the cursor, THEN apply the
   key (printable: insert char; Backspace: delete before cursor). The block is paid
