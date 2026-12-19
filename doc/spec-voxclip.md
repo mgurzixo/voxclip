@@ -106,6 +106,8 @@ Events and actions:
   key during the hold = mic toggle. Ctrl+V/Ctrl+X do not toggle (the second key
   disarms the tap). The keyboard-only mic control — no mouse needed.
   Owner's hotkey lives in Cinnamon (rebound F9 → Ctrl+Esc; OS-side config).
+- ABOUT: tiny ⓘ at the band's right edge, or `voxclip about` (client command).
+  Gtk.AboutDialog: version, engine line, GPL-3.0, repo URL, mic logo.
 - KEY (see section 6): only when listening.
 - FOCUS_OUT: see section 6.
 
@@ -113,8 +115,10 @@ Events and actions:
 
 Typed-key flush (mic on):
 - STOPPING keys = anything that MODIFIES the buffer: printable characters,
-  Backspace, and Ctrl+V / Ctrl+X (owner rule extended 2026-12-19: a paste
-  REPLACES a selection, so late engine replies must land BEFORE it).
+  Backspace, DELETE (forward), and Ctrl+V / Ctrl+X (owner rule extended
+  2026-12-19: a paste REPLACES a selection, so late engine replies must land
+  BEFORE it). NB: keyval_to_unicode(KEY_Delete) = 0x7F — a control char that
+  must never count as printable (it inserted a weird glyph before the fix).
 - Modifiers, arrows, Ctrl+A/Ctrl+C pass through untouched (arrowing into
   position to fix a word must not kill the mic; a bare Shift must not).
 - On a stopping key: consume the event, stop mic + cut capture (audio ends at

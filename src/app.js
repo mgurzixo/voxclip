@@ -10,12 +10,15 @@
 
 imports.gi.versions.Gtk = '3.0';
 const { Gtk, Gio, GLib, Gdk, GObject } = imports.gi;
+const GdkPixbuf = imports.gi.GdkPixbuf;
 const GLibUnix = imports.gi.GLibUnix;
 const System = imports.system;
 
 /* ---------------- constants (spec §5, §6, §13) ---------------- */
 
 const APP_NAME = 'voxclip';
+const APP_VERSION = '0.1.0';
+const APP_WEBSITE = 'https://github.com/mgurzixo/voxclip';
 const CONTRACT_VERSION = 1;
 const DEFAULT_GEOMETRY = { w: 420, h: 360 };
 const DEFAULT_PANED_POS = 140; // initial editor height above the draggable divider
@@ -237,6 +240,9 @@ function buildUI() {
   Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
   micToggle.get_style_context().add_class('vc-mic');
   band.pack_start(micToggle, true, true, 0);
+  const aboutBtn = new Gtk.Button({ label: 'ⓘ', relief: 2, tooltip_text: 'About voxclip' });
+  aboutBtn.connect('clicked', () => showAbout());
+  band.pack_end(aboutBtn, false, false, 0);
   vbox.pack_start(band, false, false, 0);
 
   textBuf = new Gtk.TextBuffer();
@@ -598,10 +604,13 @@ function onKeyPress(ev) {
   const isCut = ctrl && (keyval === Gdk.KEY_x || keyval === Gdk.KEY_X);
   const ch = Gdk.keyval_to_unicode(keyval);
   // Stopping keys = anything that modifies the buffer: printable chars,
-  // Backspace, and the paste/cut combos (owner rule: typing stops the mic —
-  // paste REPLACES a selection, so late engine replies must land BEFORE it).
-  const stopping = keyval === Gdk.KEY_Backspace || isPaste || isCut ||
-    (ch !== 0 && ch >= 32 && !ctrl);
+  // Backspace, Delete, and the paste/cut combos (owner rule: typing stops the
+  // mic — paste REPLACES a selection, so late engine replies must land BEFORE it).
+  // ch !== 127: keyval_to_unicode(KEY_Delete) = 0x7F (DEL control char) — must
+  // never be treated as printable (inserted a weird glyph before the owner's
+  // Del press got properly handled, 2026-12-19).
+  const stopping = keyval === Gdk.KEY_Backspace || keyval === Gdk.KEY_Delete || isPaste || isCut ||
+    (ch !== 0 && ch >= 32 && ch !== 127 && !ctrl);
   if (!S.micOn) {
     if (stopping && S.flushing) { S.keyQueue.push({ keyval, state }); return true; }
     return false;
@@ -615,14 +624,19 @@ function onKeyPress(ev) {
 
 function applyStoppingKey(keyval, state) {
   const ctrl = (state & Gdk.ModifierType.CONTROL_MASK) !== 0;
-  if (keyval === Gdk.KEY_Backspace) {
+  if (keyval === Gdk.KEY_Backspace || keyval === Gdk.KEY_Delete) {
     const sel = textBuf.get_selection_bounds();
     if (sel[0]) textBuf.delete(sel[0], sel[1]);
     else {
       const iter = textBuf.get_iter_at_mark(textBuf.get_insert());
-      if (iter.get_offset() > 0) {
-        const prev = textBuf.get_iter_at_offset(iter.get_offset() - 1);
-        textBuf.delete(prev, iter);
+      if (keyval === Gdk.KEY_Backspace) {
+        if (iter.get_offset() > 0) {
+          const prev = textBuf.get_iter_at_offset(iter.get_offset() - 1);
+          textBuf.delete(prev, iter);
+        }
+      } else if (iter.get_offset() < textBuf.get_char_count()) { // Delete: forward
+        const next = textBuf.get_iter_at_offset(iter.get_offset() + 1);
+        textBuf.delete(iter, next);
       }
     }
   } else if (ctrl && (keyval === Gdk.KEY_v || keyval === Gdk.KEY_V)) {
@@ -860,8 +874,29 @@ function handleClientCmd(cmd) {
     if (!window.get_visible()) showPopup();
   } else if (cmd === 'hide') {
     dismiss();
+  } else if (cmd === 'about') {
+    showAbout();
   }
   else showError('Unknown client command: ' + cmd);
+}
+
+function showAbout() {
+  const dlg = new Gtk.AboutDialog({
+    program_name: APP_NAME,
+    version: APP_VERSION,
+    comments: 'Local voice dictation. Engine: Parakeet TDT 0.6B v3 via sherpa-onnx (JSONL contract). Fully offline.',
+    license_type: Gtk.License.GPL_3_0,
+    website: APP_WEBSITE,
+    website_label: 'github.com/mgurzixo/voxclip',
+    authors: ['mgouget'],
+    transient_for: window,
+  });
+  try {
+    const logo = GdkPixbuf.Pixbuf.new_from_file(GLib.build_filenamev([SCRIPT_DIR, '..', 'assets', 'mic-idle.svg']));
+    dlg.set_logo(logo);
+  } catch (e) { fail('about logo', e); }
+  dlg.connect('response', () => dlg.destroy());
+  dlg.show_all();
 }
 
 /* ---------------- lifecycle ---------------- */
