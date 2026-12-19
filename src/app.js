@@ -91,6 +91,9 @@ const S = {
   prevWindowId: null,     // xdotool window id of the previously focused window
   prevWindowIsTerminal: false,
   keyQueue: [],           // stopping keys held during flush
+  sessionChunks: 0,       // chunks actually submitted this popup session
+  editSinceRedecode: false, // user typed during an in-flight auto re-decode → keep edits
+  internalToggle: false,  // programmatic micToggle.active change — not a user stop
   chunkSeq: 0,
   fragSeq: 0,
   reqSeq: 0,
@@ -381,6 +384,7 @@ function showPopup() {
   textBuf.set_text('', -1);
   sessionBlocks = [];
   chunkStartIdx = 0;
+  S.sessionChunks = 0;
   rebuildHistoryUI();
   window.present();
   textView.grab_focus(); // keys must reach the editor, not the mic button
@@ -450,7 +454,10 @@ function loadEntryIntoEditor(entry) {
 function onMicToggled(active) {
   setMicVisual(active);
   if (active) startMic();
-  else stopMic(true);
+  else {
+    stopMic(true);
+    if (!S.internalToggle) redecodeSession(true); // deliberate stop (Ctrl tap / button): visible full-context pass
+  }
 }
 
 function setMicVisual(recording) {
@@ -482,7 +489,9 @@ function startMic() {
 function stopMic(flushTail) {
   if (!S.micOn) return;
   S.micOn = false;
+  S.internalToggle = true; // the active=false below fires 'toggled' — not a user stop
   micToggle.active = false;
+  S.internalToggle = false;
   setMicVisual(false);
   const proc = captureProc;
   captureProc = null;
@@ -510,8 +519,8 @@ function readCaptureChunk() {
 function processPcm(s16) {
   const blockMs = 20;
   const block = 16000 / 1000 * blockMs; // 320 samples
-  // rolling history bound: left context + generous margin (blocks of 20 ms)
-  const historyCapBlocks = Math.ceil((config.vad.leftContextSec + 4) * 50);
+  // rolling history bound: full session for re-decode (Ctrl+R), capped at 10 min
+  const historyCapBlocks = Math.ceil(10 * 60 * 50);
   for (let i = 0; i + block <= s16.length; i += block) {
     sessionBlocks.push(s16.slice(i, i + block));
     if (sessionBlocks.length > historyCapBlocks) {
@@ -581,6 +590,7 @@ function emitChunk() {
   wav.set(pcmBuffer, off);
   writeWav(path, wav);
   const leftSec = leftSamples / 16000;
+  S.sessionChunks += 1;
   log(`voxclip: chunk ${S.chunkSeq} ${Math.round(pcmBuffer.length / 16)} ms (+${Math.round(leftSec * 10) / 10}s ctx)`); // kept in prod: VAD-tuning diagnostic
   pcmBuffer = new Int16Array(0);
   pcmHadSpeech = false;
@@ -588,6 +598,33 @@ function emitChunk() {
   silenceSince = 0;
   chunkStartIdx = sessionBlocks.length;
   submitTranscribe(path, { leftSec });
+}
+
+/* Visible whole-session re-decode (owner: "pourquoi pas redecoder quand on coupe
+ * le micro par Ctrl?" — data-backed: the full pass recovers words short chunks
+ * drop, measured "Si tu as un moyen" vs chunked "Tu as un moyen"). WYSIWYP-safe:
+ * runs while the popup is OPEN, replaces the EDITOR text under the user's eyes;
+ * close still transfers exactly what is seen. auto=true (deliberate mic stop):
+ * silent skip when nothing was said; user edits during the in-flight pass win. */
+function redecodeSession(auto) {
+  const f = liveFrag();
+  if (!f) return;
+  if (S.sessionChunks === 0) { // silence-only sessions hallucinate
+    if (!auto) showError('Nothing to re-decode (no speech recorded yet).');
+    return;
+  }
+  let total = 0;
+  for (const b of sessionBlocks) total += b.length;
+  if (total < 16000) { if (!auto) showError('Nothing to re-decode (no speech recorded yet).'); return; }
+  const pcm = new Int16Array(total);
+  let off = 0;
+  for (const b of sessionBlocks) { pcm.set(b, off); off += b.length; }
+  S.chunkSeq += 1;
+  const path = GLib.build_filenamev([TMP_DIR, `redecode-${String(S.chunkSeq).padStart(6, '0')}.wav`]);
+  writeWav(path, pcm);
+  if (!auto) showError('Re-décodage de la session…');
+  S.editSinceRedecode = false;
+  submitTranscribe(path, { redecode: true, fragId: f.id, autoRedecode: !!auto });
 }
 
 function submitTranscribe(path, opts = {}) {
@@ -602,7 +639,7 @@ function submitTranscribe(path, opts = {}) {
     restartEngine();
     return false;
   });
-  S.pending.set(id, { fragId: f ? f.id : null, wav: path, timer, retried: false, leftSec: opts.leftSec || 0 });
+  S.pending.set(id, { fragId: opts.fragId !== undefined ? opts.fragId : (f ? f.id : null), wav: path, timer, retried: false, leftSec: opts.leftSec || 0, redecode: !!opts.redecode, autoRedecode: !!opts.autoRedecode });
   engineStdin.write_all(new TextEncoder().encode(line), null);
 }
 
@@ -629,6 +666,7 @@ function onKeyPress(ev) {
   const ctrl = (state & Gdk.ModifierType.CONTROL_MASK) !== 0;
   const isPaste = ctrl && (keyval === Gdk.KEY_v || keyval === Gdk.KEY_V);
   const isCut = ctrl && (keyval === Gdk.KEY_x || keyval === Gdk.KEY_X);
+  const isRedecode = ctrl && (keyval === Gdk.KEY_r || keyval === Gdk.KEY_R);
   const ch = Gdk.keyval_to_unicode(keyval);
   // Stopping keys = anything that modifies the buffer: printable chars,
   // Backspace, Delete, and the paste/cut combos (owner rule: typing stops the
@@ -636,9 +674,10 @@ function onKeyPress(ev) {
   // ch !== 127: keyval_to_unicode(KEY_Delete) = 0x7F (DEL control char) — must
   // never be treated as printable (inserted a weird glyph before the owner's
   // Del press got properly handled, 2026-12-19).
-  const stopping = keyval === Gdk.KEY_Backspace || keyval === Gdk.KEY_Delete || isPaste || isCut ||
+  const stopping = keyval === Gdk.KEY_Backspace || keyval === Gdk.KEY_Delete || isPaste || isCut || isRedecode ||
     (ch !== 0 && ch >= 32 && ch !== 127 && !ctrl);
   if (!S.micOn) {
+    if (isRedecode) { redecodeSession(false); return true; } // manual Ctrl+R, mic off
     if (stopping && S.flushing) { S.keyQueue.push({ keyval, state }); return true; }
     return false;
   }
@@ -650,6 +689,7 @@ function onKeyPress(ev) {
 }
 
 function applyStoppingKey(keyval, state) {
+  S.editSinceRedecode = true; // user edits beat an in-flight auto re-decode
   const ctrl = (state & Gdk.ModifierType.CONTROL_MASK) !== 0;
   if (keyval === Gdk.KEY_Backspace || keyval === Gdk.KEY_Delete) {
     const sel = textBuf.get_selection_bounds();
@@ -666,6 +706,8 @@ function applyStoppingKey(keyval, state) {
         textBuf.delete(iter, next);
       }
     }
+  } else if (ctrl && (keyval === Gdk.KEY_r || keyval === Gdk.KEY_R)) {
+    redecodeSession(false); // manual Ctrl+R queued path
   } else if (ctrl && (keyval === Gdk.KEY_v || keyval === Gdk.KEY_V)) {
     // manual paste: paste_clipboard() is not exposed in this GJS binding
     const text = getClipboard().wait_for_text();
@@ -759,6 +801,22 @@ function onEngineLine(text) {
       if (r.timer) GLib.source_remove(r.timer);
       S.pending.delete(msg.id);
       if (msg.error) { showError('Engine error: ' + msg.error); drainKeyQueue(); return; }
+      if (r.redecode) {
+        // visible re-decode: replace the EDITOR text (what is seen is what is pasted).
+        // Auto pass loses to user edits made while it was in flight.
+        if (r.autoRedecode && S.editSinceRedecode) { drainKeyQueue(); return; }
+        if (S.liveFragId === r.fragId && window.get_visible()) {
+          textBuf.set_text(msg.text || '', -1);
+          if (!r.autoRedecode) showError('Session re-décodée.');
+        } else {
+          const f = S.history.find(h => h.id === r.fragId);
+          if (f) f.text = msg.text || '';
+          rebuildHistoryUI();
+          scheduleSave();
+        }
+        drainKeyQueue();
+        return;
+      }
       let text = msg.text || '';
       if (r.leftSec > 0) {
         // keep only tokens PAST the left-context zone (timestamps in seconds);
@@ -807,7 +865,7 @@ function resubmitAfterRestart() {
     S.pending.delete(id);
     if (!r.retried) { r.retried = true; resubmitQueue.push(r); n++; }
   }
-  for (const r of resubmitQueue) { submitTranscribe(r.wav, { leftSec: r.leftSec }); }
+  for (const r of resubmitQueue) { submitTranscribe(r.wav, { leftSec: r.leftSec, redecode: r.redecode, fragId: r.fragId }); }
   resubmitQueue = [];
   if (n) showError(`Engine restarted; resubmitted ${n} chunk(s).`);
 }

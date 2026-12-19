@@ -141,6 +141,20 @@ A buffer with NO detected speech is never submitted (owner bug 2026-12-19:
 silence-only chunks made Parakeet hallucinate filler — "yeah", "thank you").
 Audio cut mid-word may clip the final word of a segment — physics, bounded, accepted.
 
+LEFT CONTEXT (owner-sighted in the NeMo chunked-inference example, 2026-12-19;
+their config: "left context: larger value improves quality without affecting
+theoretical latency"): each chunk is sent to the engine PREPENDED with the
+previous leftContextSec (default 6 s) of session audio, so the model transcribes
+a coherent stretch instead of an isolated fragment. The engine reply carries
+tokens + timestamps (contract v1 extension); the app keeps ONLY tokens past the
+context zone (eps ≈ one word, so a word straddling a mid-word manual mic stop
+survives whole). This decouples chunk length (latency) from accuracy — proven
+on the owner's own audio: chunk alone = "" or "See?" (garbage), with context =
+"pouvoir la déplacer." (correct). WYSIWYP-safe: better text lands live in the
+editor; nothing mutates after close. Cost: each fragment decodes ~6 s of audio
+(≈0.4-0.5 s on gramx). silenceMs can now go LOWER for faster streaming without
+the accuracy penalty.
+
 Focus-out dismissal:
 - On FOCUS_OUT: deferred decision — re-check after 250 ms; if the popup is
   still the active window (frame interaction: title drag, resize corners, click
