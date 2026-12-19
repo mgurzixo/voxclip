@@ -20,6 +20,8 @@
  *                           focusPopup, requestMicStart, dismiss, loadEntryIntoEditor
  *   mic & capture           onMicToggled, setMicVisual, startMic, stopMic,
  *                           readCaptureChunk, processPcm (VAD from core.js), emitChunk
+ *   startup                 showModelDialog (model missing → Abort/Download),
+ *                           startHotkey (X11 grab child bin/voxclip-hotkey)
  *   re-decode & requests    redecodeSession, submitTranscribe, drainKeyQueue
  *   keyboard                onKeyPress, applyStoppingKey
  *   engine                  startEngine, readEngineLine, onEngineLine,
@@ -42,7 +44,7 @@ const System = imports.system;
 /* ---------------- constants (spec §5, §6, §13) ---------------- */
 
 const APP_NAME = 'voxclip';
-const APP_VERSION = '0.2.0'; // single source of truth — the Makefile extracts it for the .deb
+const APP_VERSION = '0.3.0'; // single source of truth — the Makefile extracts it for the .deb
 const APP_WEBSITE = 'https://github.com/mgurzixo/voxclip';
 const CONTRACT_VERSION = 1;
 const DEFAULT_GEOMETRY = { w: 420, h: 360 };
@@ -76,6 +78,7 @@ const DEFAULTS = {
   },
   language: 'fr',
   vad: { silenceMs: 350, minChunkMs: 250, rmsFactor: 4.0, minRms: 0.002, speechMinBlocks: 10, leftContextSec: 6.0 }, // leftContextSec: audio sent BEFORE each chunk (NeMo buffered-inference technique) — decouples latency from accuracy; tokens before the context zone are dropped via timestamps
+  hotkey: 'Ctrl+Escape', // grabbed on X11 by bin/voxclip-hotkey (WM-independent); "" = no grab, bind 'voxclip toggle' yourself
   historyCap: HISTORY_CAP,
 };
 
@@ -135,6 +138,8 @@ const S = {
 
 let window, micToggle, micImages, textView, textBuf, listBox, infoBar, infoLabel, paned;
 let engineProc = null, engineStdin = null, captureProc = null, captureStream = null;
+let hotkeyProc = null;    // bin/voxclip-hotkey child (X11 grab)
+let modelDialog = null;   // startup "download the model?" dialog (non-blocking)
 let saveTimer = 0, geomTimer = 0;
 let lastToggleMs = 0;
 let pcmBuffer = new Int16Array(0);       // current utterance samples
@@ -634,6 +639,94 @@ function clearSession() {
   showError('Cleared — start over.'); // visible confirmation, no silent wipe
 }
 
+/* Model missing at startup: ask. "Download" is the DEFAULT button (owner:
+ * 'on s'adresse à des fainéants — tout doit être prémâché'). Non-blocking
+ * (signal-driven, not run()) so the socket/hotkey keep serving. */
+function showModelDialog() {
+  if (modelDialog) { modelDialog.present(); return; }
+  const dlg = new Gtk.MessageDialog({
+    title: 'voxclip', message_type: Gtk.MessageType.QUESTION, buttons: Gtk.ButtonsType.NONE,
+    text: 'voxclip needs its speech model (one-time download)',
+    secondary_text: 'About 488 MB (NVIDIA Parakeet TDT 0.6B v3) into\n' + GLib.path_get_dirname(config.engine.modelDir).replace(HOME, '~') + '.\nA few minutes, depending on your connection.',
+  });
+  dlg.add_button('Abort', 1);
+  dlg.add_button('Download', 0);
+  dlg.set_default_response(0); // Enter = Download
+  dlg.set_keep_above(true);
+  modelDialog = dlg;
+  let proc = null;
+  dlg.connect('response', (d, resp) => {
+    if (resp === 1 || resp === -4) { log('voxclip: model download declined — exiting'); shutdown(); return; } // Abort or window close
+    if (resp !== 0) return;
+    const setup = GLib.build_filenamev([REPO_BIN, 'voxclip-model']);
+    if (!GLib.file_test(setup, GLib.FileTest.EXISTS)) {
+      fail(`model setup script not found: ${setup}\n  -> source checkout: run 'make engine model'`);
+      return;
+    }
+    d.get_action_area().set_sensitive(false); // no double click
+    const spinner = new Gtk.Spinner({ active: true });
+    const box = d.get_message_area();
+    const row = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 8 });
+    const status = new Gtk.Label({ label: 'Downloading… several minutes. Leave this window open.', xalign: 0, wrap: true });
+    row.pack_start(spinner, false, false, 0);
+    row.pack_start(status, true, true, 0);
+    box.pack_start(row, false, false, 0);
+    box.show_all();
+    const launcher = new Gio.SubprocessLauncher({ flags: Gio.SubprocessFlags.STDERR_PIPE });
+    try { proc = launcher.spawnv([setup]); } catch (e) { fail('cannot spawn ' + setup, e); return; }
+    const errPipe = proc.get_stderr_pipe();
+    const readErr = () => errPipe.read_bytes_async(2048, GLib.PRIORITY_DEFAULT, null, (src, res) => {
+      try {
+        const b = src.read_bytes_finish(res);
+        if (b && b.get_size() > 0) { // curl progress-bar lives on stderr
+          const chunk = new TextDecoder().decode(b.get_data());
+          status.label = 'Downloading… ' + chunk.trim().split(/[\r\n]+/).pop();
+          readErr();
+        }
+      } catch (e) { /* pipe closed = process ended; wait_check decides */ }
+    });
+    readErr();
+    proc.wait_check_async(null, (p, res) => {
+      let ok = false;
+      try { ok = p.wait_check_finish(res); } catch (e) { ok = false; }
+      if (ok) { modelDialog = null; dlg.close(); startEngine(); return; }
+      fail('model download failed (see the lines above) — run \'' + setup + '\' in a terminal to retry');
+    });
+  });
+  dlg.show_all();
+}
+
+/* X11 global hotkey — bin/voxclip-hotkey (XGrabKey on the root window),
+ * WM-independent; dies with the app (PR_SET_PDEATHSIG). "" = disabled. */
+function startHotkey() {
+  if (!config.hotkey) { log('voxclip: hotkey grab disabled (config hotkey "") — bind \'voxclip toggle\' yourself'); return; }
+  const cmd = GLib.build_filenamev([REPO_BIN, 'voxclip-hotkey']);
+  if (!GLib.file_test(cmd, GLib.FileTest.EXISTS)) {
+    showError(`Hotkey helper not found: ${cmd} — run 'make engine' (source) or reinstall the package; or bind 'voxclip toggle' yourself.`);
+    return;
+  }
+  const launcher = new Gio.SubprocessLauncher({ flags: Gio.SubprocessFlags.STDERR_PIPE });
+  try { hotkeyProc = launcher.spawnv([cmd, '--key', config.hotkey, '--socket', SOCK_PATH]); } catch (e) { fail('cannot spawn hotkey helper', e); return; }
+  const errPipe = hotkeyProc.get_stderr_pipe();
+  let errText = '';
+  const readErr = () => errPipe.read_bytes_async(1024, GLib.PRIORITY_DEFAULT, null, (src, res) => {
+    try {
+      const b = src.read_bytes_finish(res);
+      if (b && b.get_size() > 0) { errText += new TextDecoder().decode(b.get_data()); readErr(); }
+    } catch (e) { /* closed */ }
+  });
+  readErr();
+  hotkeyProc.wait_check_async(null, (p, res) => {
+    let ok = false;
+    try { ok = p.wait_check_finish(res); } catch (e) { ok = false; }
+    if (S.shuttingDown) return;
+    if (ok) return; // normal end (app exit path)
+    logError(new Error('[hotkey] ' + errText.trim()));
+    showError('Hotkey ' + config.hotkey + ' not grabbed: ' + errText.trim().split('\n')[0]);
+  });
+  log(`voxclip: hotkey ${config.hotkey} grabbed (${cmd})`);
+}
+
 /* Visible whole-session re-decode (owner: "pourquoi pas redecoder quand on coupe
  * le micro par Ctrl?" — data-backed: the full pass recovers words short chunks
  * drop, measured "Si tu as un moyen" vs chunked "Tu as un moyen"). WYSIWYP-safe:
@@ -777,10 +870,7 @@ function startEngine() {
   const args = ['--model-dir', config.engine.modelDir, '--threads', String(config.engine.threads)];
   if (!GLib.file_test(cmd, GLib.FileTest.EXISTS)) { fail(`engine not found: ${cmd}`); return; }
   const modelTokens = GLib.build_filenamev([config.engine.modelDir, 'tokens.txt']);
-  if (!GLib.file_test(modelTokens, GLib.FileTest.EXISTS)) {
-    fail(`model not found: ${config.engine.modelDir}\n  -> run 'voxclip-model' (deb install) or 'make model' (source checkout)`);
-    return;
-  }
+  if (!GLib.file_test(modelTokens, GLib.FileTest.EXISTS)) { showModelDialog(); return; } // pre-chewed: ask, Download is the default button
   const launcher = new Gio.SubprocessLauncher({
     flags: Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
   });
@@ -1088,6 +1178,7 @@ function shutdown() {
   S.shuttingDown = true;
   dismiss();
   if (engineProc) { try { engineProc.force_exit(); } catch (e) {} }
+  if (hotkeyProc) { try { hotkeyProc.force_exit(); } catch (e) {} } // PR_SET_PDEATHSIG also covers it
   if (captureProc) { try { captureProc.force_exit(); } catch (e) {} }
   try { Gio.File.new_for_path(SOCK_PATH).delete(null); } catch (e) {}
   Gtk.main_quit();
@@ -1100,6 +1191,7 @@ loadHistory();
 buildUI();
 startEngine();
 startSocketServer();
+startHotkey(); // after the socket: the helper writes "toggle" to it
 GLibUnix.signal_add_full(GLib.PRIORITY_DEFAULT, 15, () => { shutdown(); return false; });
 log('voxclip resident started (socket ' + SOCK_PATH + ')');
 Gtk.main();

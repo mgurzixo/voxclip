@@ -4,7 +4,7 @@ Section: sound
 Priority: optional
 Architecture: @ARCH@
 Maintainer: Michel Gouget <michel@gouget.org>
-Depends: gjs (>= 1.72), xdotool, pulseaudio-utils | pipewire-pulse, libgtk-3-0, libc6, curl, bzip2
+Depends: gjs (>= 1.72), xdotool, pulseaudio-utils | pipewire-pulse, libgtk-3-0, libx11-6, libc6, curl, bzip2
 Homepage: https://github.com/mgurzixo/voxclip
 Description: Local voice dictation - hotkey popup, speak, correct, paste
  Fully offline voice dictation: NVIDIA Parakeet TDT 0.6B v3 (25 European
@@ -13,6 +13,6 @@ Description: Local voice dictation - hotkey popup, speak, correct, paste
  progressive full-context re-transcription, lets you correct it, and hands
  the result to the clipboard for Ctrl+V. Fragment history included.
  .
- The speech model (~488 MB) is downloaded per user on first use:
- run `voxclip-model`, then bind a Cinnamon/GNOME custom shortcut to
- `voxclip toggle` (Ctrl+Esc recommended).
+ The speech model (~488 MB) is downloaded per user on first use: a dialog
+ offers the download at startup (Abort / Download). The hotkey (Ctrl+Esc by
+ default) is grabbed by the app itself on X11 — nothing to configure.

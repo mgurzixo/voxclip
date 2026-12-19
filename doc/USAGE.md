@@ -5,9 +5,9 @@ Everything runs on your machine: no cloud, no account, no telemetry.
 
 ## The flow
 
-1. Press the hotkey (Ctrl+Esc recommended; bind `voxclip toggle` to it in
-   Cinnamon Settings > Keyboard > Shortcuts > Custom). The popup opens
-   and the microphone starts — the mic button turns red.
+1. Press the hotkey (Ctrl+Esc by default — voxclip grabs it itself on X11,
+   nothing to configure). The popup opens and the microphone starts — the
+   mic button turns red.
 2. Speak. Text appears as you pause (each pause of ~0.35 s sends the fragment
    to the engine). French accents and punctuation come from the model.
 3. Watch the text settle: every fragment is sent with the last 6 s of audio
@@ -59,11 +59,17 @@ All optional — defaults shown:
 
     {
       "language": "fr",
+      "hotkey": "Ctrl+Escape",
       "vad": { "silenceMs": 350, "minChunkMs": 250, "rmsFactor": 4.0,
                "minRms": 0.002, "speechMinBlocks": 10, "leftContextSec": 6.0 },
       "historyCap": 100
     }
 
+- hotkey: grabbed by voxclip itself on X11 (WM-independent), e.g. "Ctrl+Alt+V",
+  "Super+F9", "Shift+F10". "" = no grab (then bind `voxclip toggle` in your
+  desktop's shortcuts yourself). If the key is already taken by another
+  program, the popup says so — remove that shortcut or pick another key.
+  Needs a restart to apply.
 - silenceMs: pause length that ends a fragment. 0 = one fragment per mic
   session (speak, stop, done). Fragments can be short: accuracy comes from
   the left context and the full-session re-transcription, not from fragment
@@ -75,10 +81,20 @@ All optional — defaults shown:
 - The `voxclip: chunk N …ms (+Xs ctx)` lines in the app's terminal output show
   exactly what was sent to the engine — use them when tuning.
 
+## First run
+
+Without the speech model, voxclip starts anyway and asks: "needs its speech
+model (one-time download)". **Download** is the default button (Enter);
+about 488 MB into `~/.local/share/voxclip/models`, a few minutes, progress
+shown in the dialog. Abort (or closing the dialog) quits voxclip; it will
+ask again next time.
+
 ## Troubleshooting
 
 - Nothing on the hotkey: is the app running (`make run`, or installed as
   autostart)? `voxclip toggle` in a terminal prints the reason.
+- "Hotkey … not grabbed": another program owns that key. Remove its shortcut
+  or set another `"hotkey"` in the config (restart voxclip after).
 - "Engine not found": run `make engine model`.
 - Rough text at the very start of a dictation: normal — the first fragment has
   no context yet; the re-transcription at the first pause fixes it. If the

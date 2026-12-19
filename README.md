@@ -53,25 +53,31 @@ sherpa-onnx prebuilt libraries fetched by `make engine`):
 
     make deb                       # -> dist/voxclip_<version>_amd64.deb
     sudo apt install ./dist/voxclip_<version>_amd64.deb
-    voxclip-model                  # downloads the speech model once (~488 MB, per user)
 
-Then bind a global shortcut to `voxclip toggle` — Ctrl+Esc is the
-recommended key (owner's daily driver; F9 collides with too many apps)
-(Cinnamon: Settings > Keyboard > Shortcuts > Custom; GNOME/KDE/XFCE: the
-equivalent keyboard-shortcuts panel). The resident app starts at login
-(`/etc/xdg/autostart`). Check the running version with `voxclip version`.
+That is all. At the next login voxclip starts by itself
+(`/etc/xdg/autostart`), grabs **Ctrl+Esc** (no desktop setting to touch),
+and on first run asks — with **Download** as the default button — before
+fetching its speech model (~488 MB, once, into `~/.local/share/voxclip/models`):
+
+![first-run dialog](docs/model-dialog.png)
+
+If another program already owns the key, the popup says so and names the fix
+(remove that shortcut, or set `"hotkey"` in `~/.config/voxclip/config.json`
+to another combination such as `Ctrl+Alt+V`; `"hotkey": ""` disables the
+grab and you bind `voxclip toggle` yourself). Check the running version with
+`voxclip version`. X11 only — Wayland forbids global grabs by design.
 
 ### From source
 
-    make deps      # checks gcc, gjs, parec, xdotool
+    make deps      # checks gcc, gjs, parec, xdotool, X11 headers
     make test      # engine contract test + unit tests
     make client    # installs ~/.local/bin/voxclip
-    make run       # the resident app
+    make run       # the resident app (grabs Ctrl+Esc, asks before downloading the model)
     make install   # autostart at login (user level)
 
 Requirements: gjs ≥ 1.72, xdotool, parec (pulseaudio-utils or pipewire-pulse),
-X11 session (xdotool is used for the explicit inject action and popup focus).
-Tested on Linux Mint 22.2 Cinnamon, X11.
+libx11 (libx11-dev to build), X11 session (xdotool is used for the explicit
+inject action and popup focus). Tested on Linux Mint 22.2 Cinnamon, X11.
 
 ## Configuration
 
@@ -79,15 +85,17 @@ Tested on Linux Mint 22.2 Cinnamon, X11.
 
     {
       "language": "fr",
+      "hotkey": "Ctrl+Escape",
       "vad": { "silenceMs": 350, "minChunkMs": 250, "rmsFactor": 4.0,
                "minRms": 0.002, "speechMinBlocks": 10, "leftContextSec": 6.0 },
       "historyCap": 100
     }
 
-`silenceMs` is the pause that ends a fragment — fragments can be short,
-accuracy comes from the left context and the full re-transcription, not
-from fragment length. `rmsFactor` / `speechMinBlocks` are the noise gate.
-More in [doc/USAGE.md](doc/USAGE.md#tuning-configvoxclipconfigjson).
+`hotkey` is grabbed by voxclip itself on X11 (`Ctrl+Alt+V`, `Super+F9`, …);
+`""` disables the grab. `silenceMs` is the pause that ends a fragment —
+fragments can be short, accuracy comes from the left context and the full
+re-transcription, not from fragment length. `rmsFactor` / `speechMinBlocks`
+are the noise gate. More in [doc/USAGE.md](doc/USAGE.md#tuning-configvoxclipconfigjson).
 
 ## Development
 
@@ -97,9 +105,10 @@ More in [doc/USAGE.md](doc/USAGE.md#tuning-configvoxclipconfigjson).
     src/lib/core.js       pure logic: VAD reducer, left-context token filter, WAV encoder
     src/client.js         hotkey client (unix socket: toggle|show|hide|clear|about|version)
     src/engine-parakeet.c engine #1: JSONL contract wrapper over sherpa-onnx
+    src/hotkey.c         X11 global hotkey grabber (XGrabKey) -> bin/voxclip-hotkey
     engines/parakeet/     sherpa-onnx prebuilt libs (fetched by make engine, not committed)
     test/                 node --test unit tests (core.js) + WAV fixtures
-    scripts/              test-contract.sh, voxclip-model.sh
+    scripts/              test-contract.sh, voxclip-model.sh (model downloader)
     packaging/            .deb control, copyright, autostart desktop entry
 
 Engines are swappable subprocesses behind a one-line JSONL contract
@@ -110,7 +119,7 @@ unit tests (`node --test`).
 
 ## Status
 
-v0.2.0 — daily driver for its author. X11 only. French is the primary
+v0.3.0 — daily driver for its author. X11 only. French is the primary
 target language (Parakeet's strongest). Known limits: the first second of a
 dictation looks rough until the first full pass lands; sessions longer than
 90 s stop the automatic re-transcription (Ctrl+R still forces one).

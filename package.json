@@ -1,6 +1,6 @@
 {
   "name": "voxclip",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Local voice dictation for Linux (GJS app + C engine). This file only marks ESM for node --test; the app runs under gjs -m.",

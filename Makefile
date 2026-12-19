@@ -26,10 +26,11 @@ DEB_ARCH      := $(shell dpkg --print-architecture 2>/dev/null || echo amd64)
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
-deps: ## system deps check (gcc, gjs, parec, xdotool); fails loudly if missing
+deps: ## system deps check (gcc, gjs, parec, xdotool, X11 headers); fails loudly if missing
 	@echo "== deps"
 	@missing=0; for c in gcc gjs parec xdotool; do command -v $$c >/dev/null || { echo "MISSING: $$c"; missing=1; }; done; \
-	test $$missing -eq 0 && echo "all deps present" || { echo "install missing deps first: sudo apt install gjs xdotool (parec: pipewire-pulse / pulseaudio-utils)"; exit 1; }
+	test -f /usr/include/X11/Xlib.h || { echo "MISSING: X11 headers (libx11-dev) — needed by the hotkey grabber"; missing=1; }; \
+	test $$missing -eq 0 && echo "all deps present" || { echo "install missing deps first: sudo apt install gjs xdotool libx11-dev (parec: pipewire-pulse / pulseaudio-utils)"; exit 1; }
 
 $(SHERPA_DIR)/include/c-api.h:
 	@echo "== fetching sherpa-onnx v$(SHERPA_VER) (shared lib + C header)"
@@ -39,13 +40,16 @@ $(SHERPA_DIR)/include/c-api.h:
 	cp -r cache/sherpa-onnx-v$(SHERPA_VER)-linux-x64-shared-lib/lib $(SHERPA_DIR)/
 	curl -s --retry 2 -o $(SHERPA_DIR)/include/c-api.h "$(SHERPA_HDR)"
 
-engine: $(SHERPA_DIR)/include/c-api.h ## build the Parakeet engine wrapper -> bin/voxclip-engine-parakeet
+engine: $(SHERPA_DIR)/include/c-api.h ## build the Parakeet engine wrapper + hotkey grabber -> bin/
 	@echo "== engine: src/engine-parakeet.c"
 	mkdir -p $(BIN)
 	cc -O2 -Wall -Wextra -I$(SHERPA_DIR)/include src/engine-parakeet.c \
 	  -L$(SHERPA_DIR)/lib -lsherpa-onnx-c-api \
 	  -Wl,-rpath,'$$ORIGIN/../$(SHERPA_DIR)/lib' -o $(ENGINE)
-	@echo "== engine: $(ENGINE)"
+	@echo "== hotkey: src/hotkey.c (X11 global grab, WM-independent)"
+	cc -O2 -Wall -Wextra src/hotkey.c -lX11 -o $(BIN)/voxclip-hotkey
+	install -m755 scripts/voxclip-model.sh $(BIN)/voxclip-model
+	@echo "== engine: $(ENGINE), hotkey: $(BIN)/voxclip-hotkey, model setup: $(BIN)/voxclip-model"
 
 $(MODEL_DIR)/tokens.txt:
 	@echo "== fetching model $(MODEL_NAME) (~488 MB, once)"
@@ -72,8 +76,10 @@ install: engine model client ## autostart .desktop + data dirs + hotkey instruct
 	@echo "== install: autostart + dirs"
 	install -d $(DATA_DIR)/bin $(DATA_DIR)/tmp
 	install -Dm755 $(ENGINE) $(DATA_DIR)/bin/voxclip-engine-parakeet
+	install -Dm755 $(BIN)/voxclip-hotkey $(DATA_DIR)/bin/voxclip-hotkey
+	install -Dm755 $(BIN)/voxclip-model $(DATA_DIR)/bin/voxclip-model
 	install -Dm644 $(APP).desktop $(PREFIX)/.config/autostart/$(APP).desktop
-	@echo "Bind the hotkey yourself: Cinnamon Settings > Keyboard > Shortcuts > Custom: 'voxclip toggle'"
+	@echo "Hotkey: grabbed automatically (default Ctrl+Esc, config 'hotkey'; \"\" = bind 'voxclip toggle' yourself)"
 
 deb: engine ## build dist/voxclip_<version>_<arch>.deb (apt package; model stays per-user -> voxclip-model)
 	@echo "== deb: staging $(DEB_ROOT) (v$(VERSION), $(DEB_ARCH))"
@@ -92,6 +98,8 @@ deb: engine ## build dist/voxclip_<version>_<arch>.deb (apt package; model stays
 	# deb layout: the sherpa libs sit next to bin/ under lib/, so the rpath differs from the dev tree
 	cc -O2 -Wall -Wextra -I$(SHERPA_DIR)/include src/engine-parakeet.c \
 	  -L$(SHERPA_DIR)/lib -lsherpa-onnx-c-api -Wl,-rpath,'$$ORIGIN/../lib' -o $(DEB_USR)/bin/voxclip-engine-parakeet
+	cc -O2 -Wall -Wextra src/hotkey.c -lX11 -o $(DEB_USR)/bin/voxclip-hotkey
+	install -m755 scripts/voxclip-model.sh $(DEB_USR)/bin/voxclip-model
 	sed -e 's/@VERSION@/$(VERSION)/' -e 's/@ARCH@/$(DEB_ARCH)/' packaging/control.in > $(DEB_ROOT)/DEBIAN/control
 	chmod 755 $(DEB_USR)/bin/voxclip-engine-parakeet
 	dpkg-deb --build --root-owner-group $(DEB_ROOT) dist/voxclip_$(VERSION)_$(DEB_ARCH).deb

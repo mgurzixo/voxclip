@@ -108,6 +108,19 @@ Events and actions:
   Owner's hotkey lives in Cinnamon: Ctrl+Esc (recommended default, owner
   2026-12-19 "il vaut mieux Ctrl Esc que F9"; F9 collides with apps).
   OS-side config — "F9" in this spec means "the hotkey".
+- HOTKEY GRAB (v0.3.0, owner: "on s'adresse à des fainéants — tout doit être
+  prémâché" + "peut-on en créer une par défaut?"): the app itself grabs the
+  key on X11 through bin/voxclip-hotkey (XGrabKey on the root window, all
+  lock-mask variants, Ctrl+Esc default, config "hotkey", "" = disabled). The
+  helper is a child (PR_SET_PDEATHSIG → dies with the app), writes "toggle"
+  to the socket on each press (the app's toggle debounce absorbs double
+  delivery if the desktop also reacts). Already-grabbed key → BadAccess →
+  exit 3 → the popup's InfoBar names the fix. Wayland: no grab by design.
+- FIRST-RUN MODEL DIALOG (v0.3.0): model missing at startup → non-blocking
+  dialog "needs its speech model (one-time download)", Abort / Download with
+  Download the DEFAULT button (owner: pre-chewed). Download runs
+  bin/voxclip-model with live progress, then startEngine(); Abort or window
+  close = quit (asks again next start).
 - ABOUT: tiny ⓘ at the band's right edge, or `voxclip about` (client command).
   Gtk.AboutDialog: version, engine line, copyright © 2026 Michel Gouget, GPL-3.0,
   repo URL, mic logo, NO Credits button (owner rule — copyright line instead),
