@@ -18,6 +18,7 @@ const System = imports.system;
 const APP_NAME = 'voxclip';
 const CONTRACT_VERSION = 1;
 const DEFAULT_GEOMETRY = { w: 420, h: 360 };
+const DEFAULT_PANED_POS = 140; // initial editor height above the draggable divider
 const AUTOSAVE_DEBOUNCE_MS = 300;
 const CLIPBOARD_DEBOUNCE_MS = 300;
 const GEOMETRY_DEBOUNCE_MS = 500;
@@ -95,7 +96,7 @@ const S = {
   shuttingDown: false,
 };
 
-let window, micToggle, textView, textBuf, listBox, infoBar, infoLabel;
+let window, micToggle, textView, textBuf, listBox, infoBar, infoLabel, paned;
 let engineProc = null, engineStdin = null, captureProc = null, captureStream = null;
 let saveTimer = 0, clipTimer = 0, geomTimer = 0;
 let lastToggleMs = 0;
@@ -245,13 +246,20 @@ function buildUI() {
   const sw = new Gtk.ScrolledWindow({ margin: 2 });
   sw.set_policy(1, 1);
   sw.add(textView);
-  vbox.pack_start(sw, true, true, 0);
 
   listBox = new Gtk.ListBox({ selection_mode: 0, margin: 2 });
   const sw2 = new Gtk.ScrolledWindow({ margin: 2 });
   sw2.set_policy(1, 1);
   sw2.add(listBox);
-  vbox.pack_start(sw2, false, false, 0);
+
+  // Draggable divider (owner rule 2026-12-19): vertical resize grows ONLY the
+  // history; the editor keeps its height unless the user drags the separator.
+  paned = new Gtk.Paned({ orientation: Gtk.Orientation.VERTICAL, margin: 2 });
+  paned.pack1(sw, false, false); // editor: keep size
+  paned.pack2(sw2, true, false); // history: absorbs all extra space
+  paned.set_position(DEFAULT_PANED_POS);
+  paned.connect('notify::position', () => scheduleGeomSave());
+  vbox.pack_start(paned, true, true, 0);
 
   micToggle.connect('toggled', () => onMicToggled(micToggle.active));
 
@@ -305,6 +313,7 @@ function applyGeometry() {
   if (g && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.w) && Number.isFinite(g.h)) {
     window.resize(g.w, g.h);
     window.move(g.x, g.y);
+    if (Number.isFinite(g.panedPos)) paned.set_position(g.panedPos);
     return;
   }
   window.set_position(Gtk.WindowPosition.CENTER);
@@ -316,7 +325,7 @@ function scheduleGeomSave() {
     geomTimer = 0;
     const [x, y] = window.get_position();
     const [w, h] = window.get_size();
-    try { GLib.file_set_contents(GEOMETRY_FILE, JSON.stringify({ x, y, w, h })); }
+    try { GLib.file_set_contents(GEOMETRY_FILE, JSON.stringify({ x, y, w, h, panedPos: paned.get_position() })); }
     catch (e) { fail('cannot save window geometry', e); }
     return false;
   });
