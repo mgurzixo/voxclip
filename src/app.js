@@ -79,6 +79,7 @@ function deepMerge(target, src) {
 
 const S = {
   micOn: false,
+  pendingMicStart: false,  // mic requested before engine ready
   flushing: false,
   history: [],            // newest first: {id, kind: 'dictation'|'snapshot', text, ts, done}
   liveFragId: null,
@@ -340,10 +341,19 @@ function showPopup() {
   textBuf.set_text('', -1);
   rebuildHistoryUI();
   window.present();
-  startMic();
+  requestMicStart();
+}
+
+/* Mic must be ON whenever the popup opens (owner rule). If the engine is
+ * still loading, remember the request and start on the ready handshake. */
+function requestMicStart() {
+  if (engineReady) { startMic(); return; }
+  S.pendingMicStart = true;
+  showError('Engine loading — mic starts when ready.');
 }
 
 function dismiss() {
+  S.pendingMicStart = false;
   if (!window.get_visible()) return;
   if (S.micOn) stopMic(true); // flush tail
   const f = liveFrag();
@@ -594,6 +604,10 @@ function onEngineLine(text) {
     }
     engineReady = true;
     showError(`Engine ready: ${msg.engine} (load ${msg.model_load_s || '?'}s)`);
+    if (S.pendingMicStart && window.get_visible()) {
+      S.pendingMicStart = false;
+      startMic();
+    }
     resubmitAfterRestart();
     return;
   }
@@ -702,7 +716,7 @@ function startSocketServer() {
 function handleClientCmd(cmd) {
   if (cmd === 'toggle') {
     if (window.get_visible()) {
-      if (S.micOn) stopMic(true); else startMic();
+      dismiss(); // second F9 closes (owner UX rule: F9 toggles the popup)
     } else {
       showPopup();
     }

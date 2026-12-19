@@ -94,9 +94,11 @@ States: `hidden` -> `listening` (mic on) -> `flushing` (mic stopped, whisper pen
 -> `editing` (mic off, text editable). Also `error` overlay (engine failure).
 
 Events and actions:
-- TOGGLE (hotkey): hidden -> listening (show popup, start mic). Popup visible ->
-  mic toggle (listening <-> flushing/editing). One key, state-dependent.
-- MIC_BUTTON: same as TOGGLE's second role.
+- TOGGLE (hotkey): hidden -> listening (show popup, mic ON at open — deferred
+  until engine ready if loading). Popup visible -> dismiss (second F9 closes;
+  owner UX rule 2026-12-19). Mic control during display = the mic buttons.
+- MIC_BUTTON: mic on/off while displayed (the only mic control during display —
+  F9 is reserved for open/close).
 - KEY (see section 6): only when listening.
 - FOCUS_OUT: see section 6.
 - ABORT (Esc): see section 7.
