@@ -95,7 +95,7 @@ const S = {
   shuttingDown: false,
 };
 
-let window, micToggle, textView, textBuf, listBox, infoBar, infoLabel, paned;
+let window, micToggle, micImages, textView, textBuf, listBox, infoBar, infoLabel, paned;
 let engineProc = null, engineStdin = null, captureProc = null, captureStream = null;
 let saveTimer = 0, geomTimer = 0;
 let lastToggleMs = 0;
@@ -221,9 +221,22 @@ function buildUI() {
   infoBar.connect('response', () => infoBar.hide());
   vbox.pack_start(infoBar, false, false, 0);
 
-  const band = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 4 });
-  micToggle = new Gtk.ToggleButton({ label: '● mic' });
-  band.pack_start(micToggle, false, false, 0);
+  const band = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 4, margin: 4 });
+  // zontalk-brand round mic: yellow at rest, red+white-square while recording
+  // (tokens from @zk/ui/tokens/_colors.scss: action hsl(58,100%,49%) +
+  // hsl(267,40%,51%), error hsl(0,57%,42%) + white). Centered (owner rule).
+  const imgIdle = Gtk.Image.new_from_file(GLib.build_filenamev([SCRIPT_DIR, '..', 'assets', 'mic-idle.svg']));
+  const imgRec = Gtk.Image.new_from_file(GLib.build_filenamev([SCRIPT_DIR, '..', 'assets', 'mic-rec.svg']));
+  micImages = { idle: imgIdle, rec: imgRec };
+  micToggle = new Gtk.ToggleButton({ relief: 2, tooltip_text: 'micro' });
+  micToggle.set_image(imgIdle);
+  micToggle.set_always_show_image(true);
+  micToggle.set_halign(Gtk.Align.CENTER);
+  const css = new Gtk.CssProvider();
+  css.load_from_data('button.vc-mic { border-radius: 50%; padding: 0; min-width: 56px; min-height: 56px; background: transparent; border: none; box-shadow: none; }');
+  Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+  micToggle.get_style_context().add_class('vc-mic');
+  band.pack_start(micToggle, true, true, 0);
   vbox.pack_start(band, false, false, 0);
 
   textBuf = new Gtk.TextBuffer();
@@ -416,8 +429,13 @@ function loadEntryIntoEditor(entry) {
 /* ---------------- mic + capture (spec §6) ---------------- */
 
 function onMicToggled(active) {
+  setMicVisual(active);
   if (active) startMic();
   else stopMic(true);
+}
+
+function setMicVisual(recording) {
+  if (micImages) micToggle.set_image(recording ? micImages.rec : micImages.idle);
 }
 
 function startMic() {
@@ -426,6 +444,7 @@ function startMic() {
   S.micOn = true;
   micToggle.active = true; // sync UI (F9-open path bypasses the button); the
   // toggled handler re-enters startMic, stopped by the micOn guard
+  setMicVisual(true);
   S.flushing = false;
   pcmBuffer = new Int16Array(0);
   pcmHadSpeech = false;
@@ -445,6 +464,7 @@ function stopMic(flushTail) {
   if (!S.micOn) return;
   S.micOn = false;
   micToggle.active = false;
+  setMicVisual(false);
   const proc = captureProc;
   captureProc = null;
   if (proc) proc.force_exit();
