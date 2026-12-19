@@ -632,6 +632,9 @@ function insertUtterance(fragId, text) {
   } else {
     const needsSpace = f.text.length && !/\s$/.test(f.text) && text.length;
     f.text += (needsSpace ? ' ' : '') + text;
+    // popup already hidden: this is the tail of a dismissed session — the
+    // clipboard MUST follow, or an immediate Ctrl+V misses the last sentence
+    setClipboard(f.text);
     rebuildHistoryUI();
     scheduleSave();
   }
