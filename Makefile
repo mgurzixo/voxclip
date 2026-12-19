@@ -1,49 +1,76 @@
 # voxclip — build options (zontalk convention: targets echo their commands)
 
-APP      := voxclip
-PREFIX   ?= $(HOME)/.local
-DATA_DIR  = $(PREFIX)/share/$(APP)
-BIN       = bin
-ENGINE    = $(BIN)/voxclip-engine
-WHISPER   = engines/whisper.cpp
+APP           := voxclip
+PREFIX        ?= $(HOME)/.local
+DATA_DIR      = $(PREFIX)/share/$(APP)
+BIN           = bin
+ENGINE        = $(BIN)/voxclip-engine-parakeet
+SHERPA_VER    := 2.0.4
+SHERPA_DIR    = engines/parakeet/sherpa-onnx
+SHERPA_TARBALL = sherpa-onnx-v$(SHERPA_VER)-linux-x64-shared-lib.tar.bz2
+SHERPA_URL    = https://github.com/k2-fsa/sherpa-onnx/releases/download/v$(SHERPA_VER)/$(SHERPA_TARBALL)
+SHERPA_HDR    = https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v$(SHERPA_VER)/sherpa-onnx/c-api/c-api.h
+MODEL_NAME    := sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
+MODEL_URL     = https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$(MODEL_NAME).tar.bz2
+MODEL_DIR     = $(DATA_DIR)/models/$(MODEL_NAME)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help engine test client run install clean
+.PHONY: help deps engine model test client run install clean distclean
 
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-12s %s\n", $$1, $$2}'
 
-engine: ## build whisper.cpp + the C JSONL wrapper -> bin/voxclip-engine
-	@echo "== engine: whisper.cpp + voxclip wrapper"
-	@test -f $(ENGINE) || { test -d $(WHISPER) || git clone https://github.com/ggml-org/whisper.cpp $(WHISPER); \
-	  cmake -S $(WHISPER) -B $(WHISPER)/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF && \
-	  cmake --build $(WHISPER)/build --config Release -j $(shell nproc); }
-	@test -f src/engine-wrapper.c || { echo "ERROR: src/engine-wrapper.c missing (spec phase)"; exit 1; }
-	cc -O2 -Wall -Wextra -I$(WHISPER)/include src/engine-wrapper.c $(WHISPER)/build/libwhisper.a -lm -o $(ENGINE)
+deps: ## system deps check (gcc, gjs, parec, xdotool); fails loudly if missing
+	@echo "== deps"
+	@missing=0; for c in gcc gjs parec xdotool; do command -v $$c >/dev/null || { echo "MISSING: $$c"; missing=1; }; done; \
+	test $$missing -eq 0 && echo "all deps present" || { echo "install missing deps first: sudo apt install gjs xdotool (parec: pipewire-pulse / pulseaudio-utils)"; exit 1; }
+
+$(SHERPA_DIR)/include/c-api.h:
+	@echo "== fetching sherpa-onnx v$(SHERPA_VER) (shared lib + C header)"
+	mkdir -p cache $(SHERPA_DIR)/include
+	test -f cache/$(SHERPA_TARBALL) || curl -sL --retry 2 -o cache/$(SHERPA_TARBALL) "$(SHERPA_URL)"
+	tar -xjf cache/$(SHERPA_TARBALL) -C cache/
+	cp -r cache/sherpa-onnx-v$(SHERPA_VER)-linux-x64-shared-lib/lib $(SHERPA_DIR)/
+	curl -s --retry 2 -o $(SHERPA_DIR)/include/c-api.h "$(SHERPA_HDR)"
+
+engine: $(SHERPA_DIR)/include/c-api.h ## build the Parakeet engine wrapper -> bin/voxclip-engine-parakeet
+	@echo "== engine: src/engine-parakeet.c"
+	mkdir -p $(BIN)
+	cc -O2 -Wall -Wextra -I$(SHERPA_DIR)/include src/engine-parakeet.c \
+	  -L$(SHERPA_DIR)/lib -lsherpa-onnx-c-api \
+	  -Wl,-rpath,'$$ORIGIN/../$(SHERPA_DIR)/lib' -o $(ENGINE)
 	@echo "== engine: $(ENGINE)"
 
-test: ## contract fixture test (fixed WAV against pinned model -> known text)
-	@echo "== test: engine contract fixture"
-	@test -x scripts/test-contract.sh || { echo "ERROR: scripts/test-contract.sh missing (spec phase)"; exit 1; }
-	scripts/test-contract.sh
+$(MODEL_DIR)/tokens.txt:
+	@echo "== fetching model $(MODEL_NAME) (~488 MB, once)"
+	mkdir -p $(DATA_DIR)/models cache
+	test -f cache/$(MODEL_NAME).tar.bz2 || curl -sL --retry 2 -o cache/$(MODEL_NAME).tar.bz2 "$(MODEL_URL)"
+	tar -xjf cache/$(MODEL_NAME).tar.bz2 -C $(DATA_DIR)/models/
 
-client: ## install the hotkey client script -> ~/.local/bin/voxclip
-	@echo "== client: ~/.local/bin/voxclip"
-	@test -f src/client.js || { echo "ERROR: src/client.js missing (spec phase)"; exit 1; }
+model: $(MODEL_DIR)/tokens.txt ## download + extract the Parakeet model (once)
+
+test: engine model ## engine contract test (spec §12): handshake, known French text, silence, error reply
+	@echo "== test: engine contract fixture"
+	bash scripts/test-contract.sh
+
+client: ## install the hotkey client -> ~/.local/bin/voxclip
+	@echo "== client: $(PREFIX)/bin/$(APP)"
 	install -Dm755 src/client.js $(PREFIX)/bin/$(APP)
 
 run: ## run the resident app (gjs src/app.js)
 	@echo "== run: gjs src/app.js"
-	@test -f src/app.js || { echo "ERROR: src/app.js missing (spec phase)"; exit 1; }
 	gjs src/app.js
 
-install: ## autostart .desktop + data dirs + Cinnamon shortcut instructions
+install: engine model client ## autostart .desktop + data dirs + hotkey instructions
 	@echo "== install: autostart + dirs"
-	install -d $(DATA_DIR)/models $(DATA_DIR)/tmp
-	@test -f $(APP).desktop || { echo "ERROR: $(APP).desktop missing (spec phase)"; exit 1; }
+	install -d $(DATA_DIR)/bin $(DATA_DIR)/tmp
+	install -Dm755 $(ENGINE) $(DATA_DIR)/bin/voxclip-engine-parakeet
 	install -Dm644 $(APP).desktop $(PREFIX)/.config/autostart/$(APP).desktop
 	@echo "Bind the hotkey yourself: Cinnamon Settings > Keyboard > Shortcuts > Custom: 'voxclip toggle'"
 
-clean: ## remove build artifacts
-	rm -rf $(BIN) $(WHISPER)/build
+clean: ## remove build artifacts (bin/, vendored sherpa-onnx)
+	rm -rf $(BIN) $(SHERPA_DIR)
+
+distclean: clean ## also remove downloaded tarballs
+	rm -rf cache

@@ -1,7 +1,9 @@
 bin/
 build/
+cache/
 tmp/
-engines/whisper.cpp/
+engines/parakeet/sherpa-onnx/
 models/
 *.wav
+!test/fixtures/*.wav
 *.ggml

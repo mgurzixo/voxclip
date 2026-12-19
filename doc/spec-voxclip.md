@@ -28,14 +28,15 @@ subprocess. No HTTP, no ports. All inter-process wire formats are owned by voxcl
         -> `voxclip toggle` (client: writes 1 line to the app's unix socket)
     [app: GJS + GTK3, resident since login, popup window hidden/shown]
         - popup: Gtk.Window, movable/resizable, geometry persisted
-        - capture: spawns `pw-cat --record --raw --format s16 --rate 16000 --channels 1`
-          per mic session, reads PCM from pipe
+        - capture: spawns `parec --format=s16le --rate=16000 --channels=1`
+          per mic session (pw-cat on Mint 22 has no --raw; probe 2026-12-19)
         - VAD: energy-based, in-app JS on the PCM arrays (pure array math)
         - chunks -> 16 kHz mono s16 WAV files in a tmp dir
         - engine I/O: JSONL over the engine child's stdio
         - clipboard: Gtk.Clipboard (app is resident, so it owns the X clipboard)
         - inject: xdotool spawned on explicit action only
-    [engine: resident child, contract below; #1 = whisper.cpp linked as a library, C]
+    [engine: resident child, contract below; #1 = Parakeet TDT 0.6B v3 int8
+     via sherpa-onnx C API, C wrapper in src/engine-parakeet.c]
 
 Why GJS: JavaScript (not Python), GTK3 already resident in the Cinnamon session
 (~30-40 MB marginal RSS), zero download deadweight. No npm ecosystem — every helper
@@ -47,8 +48,8 @@ Engine = resident subprocess speaking newline-delimited JSON over stdio.
 Implementable in any language; C for engine #1.
 
 Handshake (engine -> app, once at spawn):
-    {"event":"ready","contract":1,"engine":"whisper-small-q5",
-     "languages":["fr","en"],"modes":["batch"]}
+    {"event":"ready","contract":1,"engine":"parakeet-tdt-0.6b-v3-int8",
+     "languages":["fr","en",... 25 European],"modes":["batch"],"model_load_s":1.5}
 
 App checks contract version; mismatch = refuse to start, loud error banner.
 
@@ -174,11 +175,15 @@ rule if a GUI appears later; v1 settings are file-only.
 
 ## 11. Build / install
 
-- gjs (apt), pw-cat (PipeWire, stock), xdotool (apt).
-- Engine #1: whisper.cpp built from source (plain C++, no deps) + voxclip's C wrapper
-  (~150-200 lines: whisper_init_from_file once, JSONL loop, whisper_full per chunk).
-- Model: whisper small q5_0 (~180 MB) downloaded once to
-  ~/.local/share/voxclip/models/.
+- gjs (apt), parec (PipeWire pulseaudio-utils, stock), xdotool (apt).
+- Engine #1: Parakeet TDT 0.6B v3 int8 (NVIDIA, CC-BY-4.0) via sherpa-onnx
+  v2.0.4 (prebuilt shared lib + c-api.h, fetched by `make engine`) + voxclip's
+  C wrapper src/engine-parakeet.c (~420 lines: JSONL loop, WAV reader,
+  SherpaOnnx C API). `make model` downloads the model once (~488 MB).
+- Model: ~/.local/share/voxclip/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
+  (encoder 653 MB int8, decoder 12 MB, joiner 6 MB, tokens). Warm RSS ~1-2 GB,
+  mmap-able. Measured on gramx (i7-1360P, 4 threads): model load 1.5 s,
+  rtf 0.064 on a 4.5 s French sentence (~0.3 s decode).
 - Autostart: .desktop launching the app at login; engine spawns and warms at login.
 
 ## 12. Acceptance card
@@ -210,8 +215,27 @@ SETTLED (owner, 2026-12-19):
 4. History row click = inject at cursor ([edit]/[copy] as small trailing buttons).
 5. VAD: config silence timer, default 800 ms, 0 = OFF (zontalk single-utterance mode).
 6. Default geometry: ~420x360 px, centered first run.
+7. ENGINE #1: Parakeet TDT 0.6B v3 int8 via sherpa-onnx ("go for parakeet",
+   2026-12-19). Benchmark-grounded: French WER ~5% vs whisper-small 13-16%;
+   transducer reads audio at real length (short-utterance latency regime),
+   punctuation/capitalization built in, CC-BY-4.0. Whisper demoted to engine #2
+   (accuracy cross-check), Qwen3-ASR engine #3 (vroum's 5950X class CPU).
+   gramx GPU check: Iris Xe present (Vulkan ICD installed) but irrelevant —
+   sherpa-onnx GPU = CUDA only; CPU int8 already 15x realtime.
+8. Capture command: parec --format=s16le (pw-cat has no --raw on Mint 22;
+   found by probe, spec fixed). Mic on gramx verified working (5.0 s capture,
+   peak 0.38). vroum: NO mic (Dummy Output only) — full voxclip instance only
+   makes sense there with a USB mic; driving vroum via x11vnc = voxclip stays
+   on gramx, paste into the viewer.
+
+IMPLEMENTED (v1, 2026-12-19): engine side complete and contract-tested
+(make test: 6/6 — handshake, JFK French fixture exact match, silence → no
+hallucination, missing file → loud error, rtf sane). App side written
+(src/app.js resident GJS+GTK3, src/client.js hotkey client, Makefile, desktop
+autostart), pending gjs install for live smoke test.
 
 OPEN (owner):
-7. Terminal inject: paste mode (recommended: set clipboard + simulate Ctrl+V —
-   inject is then exactly as safe as the user's own paste; bracketed paste inserts
-   into the readline buffer instead of executing lines) vs refuse loudly.
+9. Terminal inject: paste mode (implemented default — set clipboard + simulate
+   Ctrl+V so inject is never more dangerous than the user's own paste; bracketed
+   paste inserts into the readline buffer instead of executing lines) vs refuse
+   loudly. Flip = one branch in inject().
