@@ -532,7 +532,7 @@ function emitChunk() {
   const name = `chunk-${String(S.chunkSeq).padStart(6, '0')}.wav`;
   const path = GLib.build_filenamev([TMP_DIR, name]);
   writeWav(path, pcmBuffer);
-  log(`voxclip: chunk ${S.chunkSeq} ${Math.round(pcmBuffer.length / 16)} ms`);
+  log(`voxclip: chunk ${S.chunkSeq} ${Math.round(pcmBuffer.length / 16)} ms`); // kept in prod: VAD-tuning diagnostic (one line per utterance, negligible cost) — recreate a tuning session by watching `make run` output
   pcmBuffer = new Int16Array(0);
   pcmHadSpeech = false;
   speechStartedAt = 0;
@@ -616,12 +616,17 @@ function startEngine() {
     engineProc = launcher.spawnv([cmd, ...args]);
   } catch (e) { fail('cannot spawn engine', e); return; }
   engineStdin = engineProc.get_stdin_pipe();
-  engineProc.get_stderr_pipe().read_bytes_async(4096, GLib.PRIORITY_DEFAULT, null, (src, res) => {
+  const stderrPipe = engineProc.get_stderr_pipe();
+  const readEngineStderr = () => stderrPipe.read_bytes_async(4096, GLib.PRIORITY_DEFAULT, null, (src, res) => {
     try {
       const b = src.read_bytes_finish(res);
-      if (b && b.get_size() > 0) { logError(new Error('[engine stderr] ' + new TextDecoder().decode(b.get_data()))); src.read_bytes_async(4096, GLib.PRIORITY_DEFAULT, null, this); }
-    } catch (e) { /* engine exit closes pipe */ }
+      if (b && b.get_size() > 0) {
+        logError(new Error('[engine stderr] ' + new TextDecoder().decode(b.get_data())));
+        readEngineStderr();
+      }
+    } catch (e) { /* expected: engine exit closes the pipe — not an error path */ }
   });
+  readEngineStderr();
   const dstream = Gio.DataInputStream.new(engineProc.get_stdout_pipe());
   readEngineLine(dstream);
   engineProc.wait_async(null, (p, res) => {
