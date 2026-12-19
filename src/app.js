@@ -22,7 +22,7 @@ const AUTOSAVE_DEBOUNCE_MS = 300;
 const CLIPBOARD_DEBOUNCE_MS = 300;
 const GEOMETRY_DEBOUNCE_MS = 500;
 const ENGINE_TIMEOUT_MS = 30000;
-const TOGGLE_DEBOUNCE_MS = 350; // F9 key-repeat guard (X repeat ~30/s after ~500 ms)
+const TOGGLE_DEBOUNCE_MS = 1000; // owner: 350 ms was not enough; key-repeat + human double-tap
 const HISTORY_CAP = 100;
 const TERMINAL_WM_CLASSES = ['terminal', 'guake', 'terminator', 'konsole', 'alacritty', 'kitty', 'xterm', 'wezterm', 'tilix', 'xfce4-terminal'];
 
@@ -95,11 +95,12 @@ const S = {
   shuttingDown: false,
 };
 
-let window, micToggle, micBig, copyBtn, injectBtn, abortBtn, textView, textBuf, listBox, infoBar, infoLabel;
+let window, micToggle, copyBtn, injectBtn, abortBtn, textView, textBuf, listBox, infoBar, infoLabel;
 let engineProc = null, engineStdin = null, captureProc = null, captureStream = null;
 let saveTimer = 0, clipTimer = 0, geomTimer = 0;
 let lastToggleMs = 0;
 let pcmBuffer = new Int16Array(0);       // current utterance samples
+let pcmHadSpeech = false;                // VAD gate: silence-only buffers are never transcribed
 let noiseFloor = 0.05;
 let silenceSince = 0, speechStartedAt = 0;
 let captured = 0; // total ms captured in current mic session
@@ -251,9 +252,6 @@ function buildUI() {
   sw.add(textView);
   vbox.pack_start(sw, true, true, 0);
 
-  micBig = new Gtk.ToggleButton({ label: '● speak', relief: 2, margin: 2 });
-  vbox.pack_start(micBig, false, false, 0);
-
   listBox = new Gtk.ListBox({ selection_mode: 0, margin: 2 });
   const sw2 = new Gtk.ScrolledWindow({ margin: 2 });
   sw2.set_policy(1, 1);
@@ -261,7 +259,6 @@ function buildUI() {
   vbox.pack_start(sw2, false, false, 0);
 
   micToggle.connect('toggled', () => onMicToggled(micToggle.active));
-  micBig.connect('toggled', () => { if (micBig.active !== micToggle.active) micToggle.active = micBig.active; });
   copyBtn.connect('clicked', () => { const f = liveFrag(); if (f) { setClipboard(f.text); showError('Copied.'); } });
   injectBtn.connect('clicked', () => { const f = liveFrag(); if (f) inject(f.text); });
   abortBtn.connect('clicked', () => abortSession());
@@ -396,7 +393,6 @@ function loadEntryIntoEditor(entry) {
 /* ---------------- mic + capture (spec §6) ---------------- */
 
 function onMicToggled(active) {
-  micBig.active = active;
   if (active) startMic();
   else stopMic(true);
 }
@@ -406,9 +402,10 @@ function startMic() {
   if (!engineReady) { showError('Engine not ready.'); micToggle.active = false; return; }
   S.micOn = true;
   micToggle.active = true; // sync UI (F9-open path bypasses the button); the
-  // toggled handler syncs micBig and re-enters startMic, stopped by the micOn guard
+  // toggled handler re-enters startMic, stopped by the micOn guard
   S.flushing = false;
   pcmBuffer = new Int16Array(0);
+  pcmHadSpeech = false;
   noiseFloor = 0.05;
   silenceSince = 0;
   speechStartedAt = 0;
@@ -463,6 +460,7 @@ function processPcm(s16) {
     if (speaking) {
       if (!speechStartedAt) speechStartedAt = now;
       silenceSince = 0;
+      pcmHadSpeech = true;
     } else {
       if (!silenceSince) silenceSince = now;
     }
@@ -482,13 +480,22 @@ function processPcm(s16) {
 }
 
 function emitChunk() {
-  if (pcmBuffer.length < config.vad.minChunkMs * 16) { pcmBuffer = new Int16Array(0); speechStartedAt = 0; silenceSince = 0; return; }
+  // VAD gate: a buffer with no detected speech is dropped, never transcribed —
+  // silence-only chunks make Parakeet hallucinate filler ("yeah", "thank you").
+  if (!pcmHadSpeech) {
+    pcmBuffer = new Int16Array(0);
+    speechStartedAt = 0;
+    silenceSince = 0;
+    return;
+  }
+  if (pcmBuffer.length < config.vad.minChunkMs * 16) { pcmBuffer = new Int16Array(0); speechStartedAt = 0; silenceSince = 0; pcmHadSpeech = false; return; }
   S.chunkSeq += 1;
   const name = `chunk-${String(S.chunkSeq).padStart(6, '0')}.wav`;
   const path = GLib.build_filenamev([TMP_DIR, name]);
   writeWav(path, pcmBuffer);
   log(`voxclip: chunk ${S.chunkSeq} ${Math.round(pcmBuffer.length / 16)} ms`);
   pcmBuffer = new Int16Array(0);
+  pcmHadSpeech = false;
   speechStartedAt = 0;
   silenceSince = 0;
   submitTranscribe(path);
@@ -520,6 +527,7 @@ function drainKeyQueue() {
 }
 
 function onKeyPress(ev) {
+  if (ev.keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, even from inside the editor
   const ch = Gdk.keyval_to_unicode(ev.keyval);
   const stopping = ev.keyval === Gdk.KEY_Backspace || (ch !== 0 && ch >= 32 && !(ev.state & Gdk.ModifierType.CONTROL_MASK));
   if (!S.micOn) {

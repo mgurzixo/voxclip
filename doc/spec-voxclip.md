@@ -81,11 +81,12 @@ Rules:
 ## 5. Popup
 
 Vertical layout, top to bottom:
-- button band: [mic toggle] [copy] [inject] [abort ✕]
+- button band: [mic toggle — THE single mic button] [copy] [inject] [abort ✕]
 - growing text: Gtk.TextView, editable — the correction buffer
-- mic button (also mirrors state color; the ONLY control duplicated with the band,
-  because it is the most-used action)
 - history: Gtk.ListBox below
+
+(Owner rule 2026-12-19: the separate big "speak" band did more harm than good —
+ONE moving button, the mic toggle in the band.)
 
 Window: movable and resizable (native GTK), geometry saved on configure-event,
 restored at startup. Content grows with text, scrolls past N lines.
@@ -97,8 +98,8 @@ Events and actions:
 - TOGGLE (hotkey): hidden -> listening (show popup, mic ON at open — deferred
   until engine ready if loading). Popup visible -> dismiss (second F9 closes;
   owner UX rule 2026-12-19). Mic control during display = the mic buttons.
-  Toggle commands are debounced 350 ms (held F9 = key-repeat = several toggles:
-  close-then-reopen flicker otherwise).
+  Toggle commands are debounced 1000 ms (owner: 350 ms was not enough; held
+  F9 = key-repeat = several toggles: close-then-reopen flicker otherwise).
 - ESC: close, same as F9 / close button (owner rule 2026-12-19: keep content).
   Discard is the explicit ✕ abort button ONLY (section 7).
 - MIC_BUTTON: mic on/off while displayed (the only mic control during display —
@@ -126,6 +127,8 @@ Chunking: silence timer in config (default 800 ms; 0 = OFF = zontalk single-utte
 mode — one utterance per mic session, text appears at flush). With VAD ON, ~silence-ms
 below threshold ends an utterance; minimum chunk length guards against clicks.
 Manual stop (mic button, stopping key, dismissal) is a forced utterance boundary.
+A buffer with NO detected speech is never submitted (owner bug 2026-12-19:
+silence-only chunks made Parakeet hallucinate filler — "yeah", "thank you").
 Audio cut mid-word may clip the final word of a segment — physics, bounded, accepted.
 
 Focus-out dismissal:
