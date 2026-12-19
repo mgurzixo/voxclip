@@ -107,7 +107,10 @@ Events and actions:
   disarms the tap). The keyboard-only mic control — no mouse needed.
   Owner's hotkey lives in Cinnamon (rebound F9 → Ctrl+Esc; OS-side config).
 - ABOUT: tiny ⓘ at the band's right edge, or `voxclip about` (client command).
-  Gtk.AboutDialog: version, engine line, GPL-3.0, repo URL, mic logo.
+  Gtk.AboutDialog: version, engine line, copyright © 2026 Michel Gouget, GPL-3.0,
+  repo URL, mic logo, NO Credits button (owner rule — copyright line instead),
+  plus a Documentation button opening doc/USAGE.md in an in-app read-only
+  viewer (owner: "le luxe et l'opulence").
 - KEY (see section 6): only when listening.
 - FOCUS_OUT: see section 6.
 

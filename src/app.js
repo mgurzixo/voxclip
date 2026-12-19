@@ -46,7 +46,7 @@ const DEFAULTS = {
     threads: 4,
   },
   language: 'fr',
-  vad: { silenceMs: 350, minChunkMs: 250, rmsFactor: 3.0, minRms: 0.002, speechMinBlocks: 5 }, // speech needs 5 blocks (100 ms) sustained above threshold — noise spikes must not trigger chunks
+  vad: { silenceMs: 350, minChunkMs: 300, rmsFactor: 4.0, minRms: 0.002, speechMinBlocks: 10 }, // sensitivity (owner 2026-12-19: too many filler "Yeah"): 200 ms sustained above a 4x floor — noise bursts don't pass, real speech easily does
   historyCap: HISTORY_CAP,
 };
 
@@ -885,18 +885,41 @@ function showAbout() {
     program_name: APP_NAME,
     version: APP_VERSION,
     comments: 'Local voice dictation. Engine: Parakeet TDT 0.6B v3 via sherpa-onnx (JSONL contract). Fully offline.',
+    copyright: 'Copyright © 2026 Michel Gouget',
     license_type: Gtk.License.GPL_3_0,
     website: APP_WEBSITE,
     website_label: 'github.com/mgurzixo/voxclip',
-    authors: ['mgouget'],
     transient_for: window,
   });
   try {
     const logo = GdkPixbuf.Pixbuf.new_from_file(GLib.build_filenamev([SCRIPT_DIR, '..', 'assets', 'mic-idle.svg']));
     dlg.set_logo(logo);
   } catch (e) { fail('about logo', e); }
-  dlg.connect('response', () => dlg.destroy());
+  // Documentation button (owner: no Credits button — copyright line only)
+  const docBtn = dlg.add_button('Documentation', 0);
+  docBtn.connect('clicked', () => showDoc());
+  dlg.connect('response', (_, id) => { if (id !== 0) dlg.destroy(); });
   dlg.show_all();
+}
+
+/* In-app documentation viewer: doc/USAGE.md in a read-only text window. */
+function showDoc() {
+  const path = GLib.build_filenamev([SCRIPT_DIR, '..', 'doc', 'USAGE.md']);
+  if (!GLib.file_test(path, GLib.FileTest.EXISTS)) { showError('Documentation file missing: ' + path); return; }
+  const [, raw] = GLib.file_get_contents(path);
+  const dw = new Gtk.Window({ title: 'voxclip — documentation', transient_for: window, default_width: 600, default_height: 500 });
+  const sw = new Gtk.ScrolledWindow({ margin: 8 });
+  sw.set_policy(1, 1);
+  const tv = new Gtk.TextView({ editable: false, cursor_visible: false, wrap_mode: 2, left_margin: 8, right_margin: 8 });
+  tv.buffer.set_text(new TextDecoder().decode(raw), -1);
+  sw.add(tv);
+  dw.add(sw);
+  dw.connect('key-press-event', (w, ev) => {
+    const [, keyval] = ev.get_keyval();
+    if (keyval === Gdk.KEY_Escape) { dw.destroy(); return true; }
+    return false;
+  });
+  dw.show_all();
 }
 
 /* ---------------- lifecycle ---------------- */
