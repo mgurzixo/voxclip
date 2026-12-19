@@ -121,6 +121,7 @@ const S = {
   prevWindowIsTerminal: false,
   keyQueue: [],           // stopping keys held during flush
   sessionChunks: 0,       // chunks actually submitted this popup session
+  gen: 0,                 // session generation — clear bumps it, stale replies are dropped
   sessionEdited: false,   // user corrected this session — auto re-decodes stop (corrections are gold)
   redecodeInFlight: 0,    // request id of the in-flight auto re-decode (coalesce)
   editSinceRedecode: false, // user typed during an in-flight auto re-decode → keep edits
@@ -263,6 +264,10 @@ function buildUI() {
   Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
   micToggle.get_style_context().add_class('vc-mic');
   band.pack_start(micToggle, true, true, 0);
+  const clearBtn = new Gtk.Button({ relief: 2, tooltip_text: 'Clear — restart from scratch' });
+  clearBtn.set_image(Gtk.Image.new_from_file(GLib.build_filenamev([SCRIPT_DIR, '..', 'assets', 'trash.svg'])));
+  clearBtn.connect('clicked', () => clearSession());
+  band.pack_end(clearBtn, false, false, 0);
   const aboutBtn = new Gtk.Button({ label: 'ⓘ', relief: 2, tooltip_text: 'About voxclip' });
   aboutBtn.connect('clicked', () => showAbout());
   band.pack_end(aboutBtn, false, false, 0);
@@ -605,6 +610,25 @@ function emitChunk() {
   if (S.sessionChunks >= 2) redecodeSession(true);
 }
 
+/* Clear — "recommencer du début" (owner 2026-12-19: 'parfois le texte est mal
+ * embouché'). Wipes the editor text AND the session audio, as if the popup had
+ * just opened (mic keeps its state). Stale replies must not resurrect the old
+ * text: every request carries the generation it was submitted under. */
+function clearSession() {
+  S.gen += 1;
+  textBuf.set_text('', -1);
+  sessionBlocks = [];
+  chunkStartIdx = 0;
+  S.sessionChunks = 0;
+  S.sessionEdited = false;
+  S.redecodeInFlight = 0;
+  pcmBuffer = new Int16Array(0);
+  V = freshVadState();
+  const f = liveFrag();
+  if (f) { f.text = ''; scheduleSave(); }
+  showError('Cleared — start over.'); // visible confirmation, no silent wipe
+}
+
 /* Visible whole-session re-decode (owner: "pourquoi pas redecoder quand on coupe
  * le micro par Ctrl?" — data-backed: the full pass recovers words short chunks
  * drop, measured "Si tu as un moyen" vs chunked "Tu as un moyen"). WYSIWYP-safe:
@@ -649,7 +673,7 @@ function submitTranscribe(path, opts = {}) {
     restartEngine();
     return false;
   });
-  S.pending.set(id, { fragId: opts.fragId !== undefined ? opts.fragId : (f ? f.id : null), wav: path, timer, retried: false, leftSec: opts.leftSec || 0, redecode: !!opts.redecode, autoRedecode: !!opts.autoRedecode });
+  S.pending.set(id, { fragId: opts.fragId !== undefined ? opts.fragId : (f ? f.id : null), wav: path, timer, retried: false, leftSec: opts.leftSec || 0, redecode: !!opts.redecode, autoRedecode: !!opts.autoRedecode, gen: S.gen });
   engineStdin.write_all(new TextEncoder().encode(line), null);
   return id;
 }
@@ -812,6 +836,7 @@ function onEngineLine(text) {
     if (r) {
       if (r.timer) GLib.source_remove(r.timer);
       S.pending.delete(msg.id);
+      if (r.gen !== S.gen) return; // stale — the session was cleared since submission
       if (msg.error) { showError('Engine error: ' + msg.error); drainKeyQueue(); return; }
       if (r.redecode) {
         if (r.autoRedecode && S.redecodeInFlight === msg.id) S.redecodeInFlight = 0;
@@ -986,6 +1011,8 @@ function handleClientCmd(cmd) {
     if (!window.get_visible()) showPopup();
   } else if (cmd === 'hide') {
     dismiss();
+  } else if (cmd === 'clear') {
+    clearSession();
   } else if (cmd === 'about') {
     showAbout();
   }

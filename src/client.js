@@ -10,8 +10,8 @@ const { Gio, GLib } = imports.gi;
 const System = imports.system;
 
 const cmd = ARGV[0] || 'toggle';
-if (!['toggle', 'show', 'hide', 'about'].includes(cmd)) {
-  printerr(`voxclip: unknown command '${cmd}' (expected toggle|show|hide|about)\n`);
+if (!['toggle', 'show', 'hide', 'clear', 'about'].includes(cmd)) {
+  printerr(`voxclip: unknown command '${cmd}' (expected toggle|show|hide|clear|about)\n`);
   System.exit(2);
 }
 
