@@ -20,7 +20,6 @@ const CONTRACT_VERSION = 1;
 const DEFAULT_GEOMETRY = { w: 420, h: 360 };
 const DEFAULT_PANED_POS = 140; // initial editor height above the draggable divider
 const AUTOSAVE_DEBOUNCE_MS = 300;
-const CLIPBOARD_DEBOUNCE_MS = 300;
 const GEOMETRY_DEBOUNCE_MS = 500;
 const ENGINE_TIMEOUT_MS = 30000;
 const TOGGLE_DEBOUNCE_MS = 1000; // owner: 350 ms was not enough; key-repeat + human double-tap
@@ -98,7 +97,7 @@ const S = {
 
 let window, micToggle, textView, textBuf, listBox, infoBar, infoLabel, paned;
 let engineProc = null, engineStdin = null, captureProc = null, captureStream = null;
-let saveTimer = 0, clipTimer = 0, geomTimer = 0;
+let saveTimer = 0, geomTimer = 0;
 let lastToggleMs = 0;
 let pcmBuffer = new Int16Array(0);       // current utterance samples
 let pcmHadSpeech = false;                // VAD gate: silence-only buffers are never transcribed
@@ -205,20 +204,6 @@ function setClipboard(text) {
   getClipboard().set_text(text, -1);
 }
 
-function scheduleClipboard() {
-  if (clipTimer) return;
-  clipTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CLIPBOARD_DEBOUNCE_MS, () => {
-    clipTimer = 0;
-    syncClipboardFromBuffer();
-    return false;
-  });
-}
-
-function syncClipboardFromBuffer() {
-  const f = liveFrag();
-  if (f) setClipboard(f.text);
-}
-
 /* ---------------- popup (spec §5) ---------------- */
 
 function buildUI() {
@@ -267,7 +252,10 @@ function buildUI() {
     const f = liveFrag();
     if (f) f.text = textBuf.text;
     scheduleSave();
-    scheduleClipboard();
+    // NO live clipboard sync (owner rule 2026-12-19): the clipboard keeps its
+    // pre-session value while the popup is open — Ctrl+V inside the editor
+    // pastes the OLD content, other apps are not clobbered mid-session.
+    // Transfer happens at close only (dismiss).
   });
 
   textView.connect('key-press-event', (w, ev) => onKeyPress(ev));
@@ -413,7 +401,7 @@ function dismiss() {
   if (f) {
     f.text = textBuf.text;
     f.done = true;
-    setClipboard(f.text);
+    if (f.text.trim().length) setClipboard(f.text); // close = the ONE clipboard transfer; empty close preserves it
   }
   persistHistory();
   window.hide();

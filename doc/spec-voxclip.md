@@ -151,9 +151,15 @@ Modal keyboard (owner rule 2026-12-19):
 
 Clipboard:
 - Delivery = user presses Ctrl+V in the target window. No synthetic keystrokes.
-- At popup OPEN, the current clipboard is snapshotted (text only; non-text
-  snapshot = marker, restore unsupported and stated) and stored as an auto-fragment
-  in the history. The clobbered clipboard is never lost.
+- NO live clipboard sync (owner rule 2026-12-19): while the popup is open the
+  clipboard keeps its PRE-SESSION value — Ctrl+V inside the editor pastes the
+  old content (composition!), other apps are not clobbered mid-session. The ONE
+  transfer happens at CLOSE: popup text -> clipboard. Closing on empty content
+  preserves the clipboard (no empty clobber).
+- At popup OPEN, the current clipboard is snapshotted (text only) as an
+  auto-fragment in the history — the record of what the close-transfer replaces.
+- Late transcriptions arriving after close update the clipboard too (Ctrl+V
+  right after F9 never misses the final sentence).
 - X clipboard ownership: the resident app owns the clipboard after setting it.
 
 ## 7. Abort — REMOVED (owner KISS rule 2026-12-19)
