@@ -13,10 +13,15 @@ SHERPA_HDR    = https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v$(SHERPA_V
 MODEL_NAME    := sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
 MODEL_URL     = https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$(MODEL_NAME).tar.bz2
 MODEL_DIR     = $(DATA_DIR)/models/$(MODEL_NAME)
+# VERSION is extracted from src/app.js (APP_VERSION) — the single source of truth
+VERSION       := $(shell grep -oP "APP_VERSION = '\K[^']+" src/app.js)
+DEB_ROOT      = build/deb/voxclip
+DEB_USR       = $(DEB_ROOT)/usr/lib/voxclip
+DEB_ARCH      := $(shell dpkg --print-architecture 2>/dev/null || echo amd64)
 
 .DEFAULT_GOAL := help
 
-.PHONY: help deps engine model test client run install clean distclean
+.PHONY: help deps engine model test client run install deb clean distclean
 
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?##' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -70,8 +75,31 @@ install: engine model client ## autostart .desktop + data dirs + hotkey instruct
 	install -Dm644 $(APP).desktop $(PREFIX)/.config/autostart/$(APP).desktop
 	@echo "Bind the hotkey yourself: Cinnamon Settings > Keyboard > Shortcuts > Custom: 'voxclip toggle'"
 
+deb: engine ## build dist/voxclip_<version>_<arch>.deb (apt package; model stays per-user -> voxclip-model)
+	@echo "== deb: staging $(DEB_ROOT) (v$(VERSION), $(DEB_ARCH))"
+	rm -rf $(DEB_ROOT) dist
+	mkdir -p dist $(DEB_ROOT)/DEBIAN $(DEB_ROOT)/usr/bin $(DEB_USR)/bin $(DEB_USR)/lib $(DEB_USR)/src/lib $(DEB_USR)/assets \
+	         $(DEB_ROOT)/etc/xdg/autostart $(DEB_ROOT)/usr/share/doc/voxclip
+	install -m755 src/client.js $(DEB_ROOT)/usr/bin/voxclip
+	install -m755 scripts/voxclip-model.sh $(DEB_ROOT)/usr/bin/voxclip-model
+	install -m644 src/app.js $(DEB_USR)/src/app.js
+	install -m644 src/lib/core.js $(DEB_USR)/src/lib/core.js
+	install -m644 assets/*.svg $(DEB_USR)/assets/
+	install -m644 README.md LICENSE doc/USAGE.md doc/spec-voxclip.md $(DEB_ROOT)/usr/share/doc/voxclip/
+	install -m644 packaging/voxclip.desktop $(DEB_ROOT)/etc/xdg/autostart/voxclip.desktop
+	install -m644 packaging/copyright $(DEB_ROOT)/usr/share/doc/voxclip/copyright
+	cp -a $(SHERPA_DIR)/lib/. $(DEB_USR)/lib/
+	# deb layout: the sherpa libs sit next to bin/ under lib/, so the rpath differs from the dev tree
+	cc -O2 -Wall -Wextra -I$(SHERPA_DIR)/include src/engine-parakeet.c \
+	  -L$(SHERPA_DIR)/lib -lsherpa-onnx-c-api -Wl,-rpath,'$$ORIGIN/../lib' -o $(DEB_USR)/bin/voxclip-engine-parakeet
+	sed -e 's/@VERSION@/$(VERSION)/' -e 's/@ARCH@/$(DEB_ARCH)/' packaging/control.in > $(DEB_ROOT)/DEBIAN/control
+	chmod 755 $(DEB_USR)/bin/voxclip-engine-parakeet
+	dpkg-deb --build --root-owner-group $(DEB_ROOT) dist/voxclip_$(VERSION)_$(DEB_ARCH).deb
+	@echo "== deb: dist/voxclip_$(VERSION)_$(DEB_ARCH).deb"
+	@echo "   install: sudo apt install ./dist/voxclip_$(VERSION)_$(DEB_ARCH).deb   then: voxclip-model"
+
 clean: ## remove build artifacts (bin/, vendored sherpa-onnx)
-	rm -rf $(BIN) $(SHERPA_DIR)
+	rm -rf $(BIN) $(SHERPA_DIR) $(DEB_ROOT)
 
 distclean: clean ## also remove downloaded tarballs
-	rm -rf cache
+	rm -rf cache dist

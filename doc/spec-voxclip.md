@@ -105,7 +105,9 @@ Events and actions:
 - BARE CTRL TAP (owner rule 2026-12-19): Ctrl pressed and released with NO other
   key during the hold = mic toggle. Ctrl+V/Ctrl+X do not toggle (the second key
   disarms the tap). The keyboard-only mic control — no mouse needed.
-  Owner's hotkey lives in Cinnamon (rebound F9 → Ctrl+Esc; OS-side config).
+  Owner's hotkey lives in Cinnamon: Ctrl+Esc (recommended default, owner
+  2026-12-19 "il vaut mieux Ctrl Esc que F9"; F9 collides with apps).
+  OS-side config — "F9" in this spec means "the hotkey".
 - ABOUT: tiny ⓘ at the band's right edge, or `voxclip about` (client command).
   Gtk.AboutDialog: version, engine line, copyright © 2026 Michel Gouget, GPL-3.0,
   repo URL, mic logo, NO Credits button (owner rule — copyright line instead),

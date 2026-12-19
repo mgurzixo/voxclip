@@ -2,41 +2,122 @@
 
 Local voice dictation for Linux. Press a hotkey, speak, correct, paste.
 
-- Fully local: no cloud, no account, no telemetry. NVIDIA Parakeet TDT 0.6B v3
-  (25 European languages, French WER ~5%) on your CPU via sherpa-onnx.
-- Hotkey popup with editable text (the correction buffer) + history.
-- The clipboard is the transport: paste with Ctrl+V anywhere.
-- STT engines are swappable subprocesses behind a simple JSONL contract
-  (doc/spec-voxclip.md §4). Engine #1: Parakeet via sherpa-onnx (C wrapper).
-- GPL-3.0-or-later.
+![voxclip popup](docs/screenshot.png)
 
-Status: v1 implemented. Engine contract-tested (`make test`: known French
-fixture transcribed exactly, silence → no hallucination, loud error replies).
-App side (GJS+GTK3 popup) written; first live run needs `apt install gjs xdotool`.
+Everything runs on your machine: no cloud, no account, no telemetry, no
+Electron. NVIDIA Parakeet TDT 0.6B v3 (25 European languages) decodes on the
+CPU through sherpa-onnx; the popup is GJS/GTK3 — about 30 MB RSS, no HTTP,
+no ports, one resident process.
 
-## Stack
+## Why
 
-GJS + GTK3 (the JS engine + widget set already resident in a Cinnamon session),
-PulseAudio/PipeWire capture (parec), xdotool for the explicit inject action.
-One resident app + one resident engine child (Parakeet via sherpa-onnx).
-No HTTP, no ports, no Electron.
+Most dictation tools type the first transcription straight into whatever
+window has focus. voxclip takes the opposite stance: the text is *reviewed
+before it is pasted*. The popup is an editor — read it, fix it, close it —
+and the clipboard receives exactly what you saw (**what you see is what you
+paste**; nothing mutates after the popup is closed).
 
-## Layout
+The second thing: dictation is chunked (text appears as you pause), and
+short chunks are where speech models make mistakes. voxclip answers that
+with a **progressive re-transcription**: every fragment is decoded with six
+seconds of left context (the NeMo buffered-inference technique), and at
+every pause the whole session is decoded again in one pass and replaces the
+text *under your eyes* while the popup is still open. On the author's
+recordings the chunked pass dropped words ("Tu as un moyen" instead of
+"Si tu as un moyen") that the full pass restores. Your own corrections are
+never overwritten: the first keystroke you type freezes the text for the
+rest of the session.
 
-    Makefile          build options (make help)
-    doc/              all documentation (.md), spec is the SSOT
-    src/app.js        the resident GJS popup app
-    src/client.js     hotkey client (~/.local/bin/voxclip toggle)
-    src/engine-parakeet.c  engine #1: JSONL contract wrapper over sherpa-onnx
-    engines/parakeet/ sherpa-onnx shared lib (fetched by make engine, not committed)
-    scripts/          test-contract.sh (spec §12 acceptance)
-    test/fixtures/    deterministic WAV fixtures (French sentence + silence)
+## The flow
 
-## Build
+1. Hotkey (Ctrl+Esc recommended — bind `voxclip toggle` to it): the popup opens, the mic starts.
+2. Speak. Text appears as you pause and visibly settles at each pause.
+3. Correct typos directly; a typed key stops the mic first, lets the last
+   fragment land, then applies. Bare Ctrl tap = mic on/off. Ctrl+R = force a
+   full re-transcription. 🗑 = start over.
+4. Close (hotkey again, Esc, or click elsewhere): the text goes to the
+   clipboard. Paste with Ctrl+V where you were working.
+5. Every closed popup is a fragment in the history: click a row to inject it
+   at the cursor, ✎ to edit, ⧉ to copy.
 
-    make deps        # checks gcc, gjs, parec, xdotool
-    make test        # engine + model + contract test
-    make client      # installs ~/.local/bin/voxclip
-    make run         # the resident app
+Details: [doc/USAGE.md](doc/USAGE.md) (keys, tuning, troubleshooting) and
+[doc/spec-voxclip.md](doc/spec-voxclip.md) (the living spec — the single
+source of truth for every rule).
 
-Then bind Cinnamon Settings > Keyboard > Shortcuts > Custom: `voxclip toggle` to F9.
+## Install
+
+### Debian / Ubuntu / Mint (.deb)
+
+Build the package from a checkout (needs `dpkg-deb`, a C compiler and the
+sherpa-onnx prebuilt libraries fetched by `make engine`):
+
+    make deb                       # -> dist/voxclip_<version>_amd64.deb
+    sudo apt install ./dist/voxclip_<version>_amd64.deb
+    voxclip-model                  # downloads the speech model once (~488 MB, per user)
+
+Then bind a global shortcut to `voxclip toggle` — Ctrl+Esc is the
+recommended key (owner's daily driver; F9 collides with too many apps)
+(Cinnamon: Settings > Keyboard > Shortcuts > Custom; GNOME/KDE/XFCE: the
+equivalent keyboard-shortcuts panel). The resident app starts at login
+(`/etc/xdg/autostart`). Check the running version with `voxclip version`.
+
+### From source
+
+    make deps      # checks gcc, gjs, parec, xdotool
+    make test      # engine contract test + unit tests
+    make client    # installs ~/.local/bin/voxclip
+    make run       # the resident app
+    make install   # autostart at login (user level)
+
+Requirements: gjs ≥ 1.72, xdotool, parec (pulseaudio-utils or pipewire-pulse),
+X11 session (xdotool is used for the explicit inject action and popup focus).
+Tested on Linux Mint 22.2 Cinnamon, X11.
+
+## Configuration
+
+`~/.config/voxclip/config.json`, all optional:
+
+    {
+      "language": "fr",
+      "vad": { "silenceMs": 350, "minChunkMs": 250, "rmsFactor": 4.0,
+               "minRms": 0.002, "speechMinBlocks": 10, "leftContextSec": 6.0 },
+      "historyCap": 100
+    }
+
+`silenceMs` is the pause that ends a fragment — fragments can be short,
+accuracy comes from the left context and the full re-transcription, not
+from fragment length. `rmsFactor` / `speechMinBlocks` are the noise gate.
+More in [doc/USAGE.md](doc/USAGE.md#tuning-configvoxclipconfigjson).
+
+## Development
+
+    Makefile              build options (make help)
+    doc/                  spec (SSOT), usage
+    src/app.js            the resident GJS popup app (one file, table of contents at top)
+    src/lib/core.js       pure logic: VAD reducer, left-context token filter, WAV encoder
+    src/client.js         hotkey client (unix socket: toggle|show|hide|clear|about|version)
+    src/engine-parakeet.c engine #1: JSONL contract wrapper over sherpa-onnx
+    engines/parakeet/     sherpa-onnx prebuilt libs (fetched by make engine, not committed)
+    test/                 node --test unit tests (core.js) + WAV fixtures
+    scripts/              test-contract.sh, voxclip-model.sh
+    packaging/            .deb control, copyright, autostart desktop entry
+
+Engines are swappable subprocesses behind a one-line JSONL contract
+(`{"id":N,"type":"transcribe","wav":"<path>","language":"fr"}` →
+`{"id":N,"text":"...","tokens":[...],"timestamps":[...],"rtf":0.07}`) — see
+spec §4. `make test` runs the contract test against the real engine and the
+unit tests (`node --test`).
+
+## Status
+
+v0.2.0 — daily driver for its author. X11 only. French is the primary
+target language (Parakeet's strongest). Known limits: the first second of a
+dictation looks rough until the first full pass lands; sessions longer than
+90 s stop the automatic re-transcription (Ctrl+R still forces one).
+
+## License and credits
+
+GPL-3.0-or-later, © 2026 Michel Gouget.
+
+Speech model: NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0) via
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0).

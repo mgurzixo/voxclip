@@ -5,8 +5,8 @@ Everything runs on your machine: no cloud, no account, no telemetry.
 
 ## The flow
 
-1. Press the hotkey (default: whatever you bound in Cinnamon Settings >
-   Keyboard > Shortcuts > Custom, command `voxclip toggle`). The popup opens
+1. Press the hotkey (Ctrl+Esc recommended; bind `voxclip toggle` to it in
+   Cinnamon Settings > Keyboard > Shortcuts > Custom). The popup opens
    and the microphone starts — the mic button turns red.
 2. Speak. Text appears as you pause (each pause of ~0.35 s sends the fragment
    to the engine). French accents and punctuation come from the model.

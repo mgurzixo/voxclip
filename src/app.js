@@ -42,7 +42,7 @@ const System = imports.system;
 /* ---------------- constants (spec §5, §6, §13) ---------------- */
 
 const APP_NAME = 'voxclip';
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.2.0'; // single source of truth — the Makefile extracts it for the .deb
 const APP_WEBSITE = 'https://github.com/mgurzixo/voxclip';
 const CONTRACT_VERSION = 1;
 const DEFAULT_GEOMETRY = { w: 420, h: 360 };
@@ -169,6 +169,7 @@ function scheduleSave() {
   saveTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, AUTOSAVE_DEBOUNCE_MS, () => {
     saveTimer = 0;
     persistHistory();
+    rebuildHistoryUI(); // the live row mirrors the editor (typed text too, not only dictation)
     return false;
   });
 }
@@ -202,7 +203,7 @@ function rebuildHistoryUI() {
     const box = new Gtk.Box({ orientation: Gtk.Orientation.HORIZONTAL, spacing: 4, margin: 2 });
     const ev = new Gtk.EventBox();
     const label = new Gtk.Label({
-      label: entry.kind === 'snapshot' ? '⎘ ' + entry.text : entry.text,
+      label: entry.text, // snapshot rows get the paste icon at left (the ⎘ glyph was tofu — font-dependent)
       xalign: 0, ellipsize: 3, margin_start: 4,
     });
     ev.add(label);
@@ -210,6 +211,10 @@ function rebuildHistoryUI() {
     const copyBtn2 = new Gtk.Button({ label: '⧉', relief: 2, tooltip_text: 'Copy to clipboard' });
     editBtn.connect('clicked', () => loadEntryIntoEditor(entry));
     copyBtn2.connect('clicked', () => { setClipboard(entry.text); showError('Copied.'); });
+    if (entry.kind === 'snapshot') { // the clipboard content captured when the popup opened
+      const ic = new Gtk.Image({ icon_name: 'edit-paste-symbolic', icon_size: 2, tooltip_text: 'Clipboard snapshot', margin_start: 4 });
+      box.pack_start(ic, false, false, 0);
+    }
     box.pack_start(ev, true, true, 0);
     box.pack_start(editBtn, false, false, 0);
     box.pack_start(copyBtn2, false, false, 0);
@@ -771,6 +776,11 @@ function startEngine() {
   const cmd = config.engine.command;
   const args = ['--model-dir', config.engine.modelDir, '--threads', String(config.engine.threads)];
   if (!GLib.file_test(cmd, GLib.FileTest.EXISTS)) { fail(`engine not found: ${cmd}`); return; }
+  const modelTokens = GLib.build_filenamev([config.engine.modelDir, 'tokens.txt']);
+  if (!GLib.file_test(modelTokens, GLib.FileTest.EXISTS)) {
+    fail(`model not found: ${config.engine.modelDir}\n  -> run 'voxclip-model' (deb install) or 'make model' (source checkout)`);
+    return;
+  }
   const launcher = new Gio.SubprocessLauncher({
     flags: Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
   });
@@ -990,14 +1000,19 @@ function startSocketServer() {
       let b;
       try { b = src.read_bytes_finish(res); } catch (e) { return; }
       const cmd = b && b.get_size() ? new TextDecoder().decode(b.get_data()).trim() : '';
-      handleClientCmd(cmd);
+      handleClientCmd(cmd, conn);
       try { conn.close(); } catch (e) {}
     });
     return true;
   });
 }
 
-function handleClientCmd(cmd) {
+function handleClientCmd(cmd, conn) {
+  if (cmd === 'version') {
+    // the only command with a reply — package/user diagnostics
+    conn.get_output_stream().write_all(new TextEncoder().encode(APP_VERSION + '\n'), null); // sync: the caller closes the conn right after
+    return;
+  }
   if (cmd === 'toggle') {
     const now = Date.now();
     if (now - lastToggleMs < TOGGLE_DEBOUNCE_MS) return; // key-repeat: held F9 = several toggles
