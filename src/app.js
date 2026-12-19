@@ -270,18 +270,21 @@ function buildUI() {
   });
   let focusOutTimer = 0;
   window.connect('focus-out-event', () => {
-    // Deferred decision: frame interactions (title drag, resize corners) cause a
-    // transient FocusOut/FocusIn pair — closing on the first FocusOut made the
-    // window vanish on any title-bar contact. Re-check after 250 ms: if focus
-    // came back, keep open; if it truly left (click elsewhere), dismiss.
+    // Deferred decision: frame interactions (title drag, resize corners, click
+    // in the band) cause transient FocusOut/FocusIn churn — closing on the first
+    // FocusOut made the window vanish mid-drag (and annoyed muffin badly).
+    // Re-check after 250 ms: focused → keep; pointer over our frame → keep
+    // (drag in progress); truly elsewhere → dismiss.
     if (focusOutTimer) return false;
     focusOutTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
       focusOutTimer = 0;
       if (!window.get_visible()) return false;
-      const found = runXdo(['search', '--name', '^voxclip$']);
+      const found = runXdo(['search', '--onlyvisible', '--name', '^voxclip$']);
       const xid = found ? found.trim().split('\n')[0] : '';
+      if (!xid) return false;
       const active = runXdo(['getactivewindow']);
-      if (xid && active && active.trim() === xid) return false; // focus came back
+      if (active && active.trim() === xid) return false; // focus came back
+      if (pointerOverPopupFrame(xid)) return false;      // frame drag: keep open
       dismiss();
       return false;
     });
@@ -356,35 +359,11 @@ function showPopup() {
   requestMicStart();
 }
 
-/* Modal keyboard (owner rule 2026-12-19): while the popup is open it receives
- * ALL key events by X server decree — no focus negotiation with the WM.
- * Crash-safe: the X server releases the grab if this process dies. Mouse is
- * NOT grabbed (owner's click-elsewhere-to-dismiss spec stays intact). */
-let kbdDevice = null;
-
-function grabKeyboard() {
-  try {
-    const seat = Gdk.Display.get_default().get_default_seat();
-    kbdDevice = seat.get_keyboard();
-    const ret = kbdDevice.grab(window.get_window(), Gdk.GrabOwnership.APPLICATION, false,
-      Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.KEY_RELEASE_MASK, null, 0);
-    if (ret !== Gdk.GrabStatus.SUCCESS) {
-      showError('Keyboard grab failed (status ' + ret + ') — typing may go elsewhere.');
-      kbdDevice = null;
-    }
-  } catch (e) {
-    fail('keyboard grab', e);
-    kbdDevice = null;
-  }
-}
-
-function ungrabKeyboard() {
-  if (kbdDevice) {
-    try { kbdDevice.ungrab(0); }
-    catch (e) { fail('keyboard ungrab', e); }
-    kbdDevice = null;
-  }
-}
+/* NOTE (2026-12-19): an X keyboard grab was tried here for the owner's "modal"
+ * wish, but XGrabKeyboard is exclusive — muffin's interactive move/resize also
+ * grabs the keyboard (to catch Esc mid-drag) and ABORTS when refused. Verified
+ * focus (focusPopup) + editor focus + correct event reading deliver all keys
+ * without the grab; click-elsewhere dismissal keeps the modal feel. */
 
 /* Make the popup the ACTIVE window, verified — Cinnamon's focus-stealing
  * prevention denies a background daemon's present(), and an un-focused popup
@@ -400,7 +379,7 @@ function focusPopup(tries) {
     runXdo(['windowfocus', '--sync', xid]); // X server path: works even if the WM denies
     runXdo(['windowraise', xid]);
     const active = runXdo(['getactivewindow']);
-    if (active && active.trim() === xid) { grabKeyboard(); textView.grab_focus(); return; } // focused + viewable
+    if (active && active.trim() === xid) { textView.grab_focus(); return; } // focused, verified
   }
   if (tries > 0) {
     GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => { focusPopup(tries - 1); return false; });
@@ -420,7 +399,6 @@ function requestMicStart() {
 function dismiss() {
   S.pendingMicStart = false;
   if (!window.get_visible()) return;
-  ungrabKeyboard();
   if (S.micOn) stopMic(true); // flush tail
   const f = liveFrag();
   if (f) {
@@ -747,17 +725,46 @@ function inject(text) {
 }
 
 function runXdo(args) {
-  // Synchronous on purpose: xdotool round-trips are milliseconds and the
-  // popup show path needs the answer immediately. Returns stdout or null
-  // (failure is loud via fail()).
+  return runCmd(['xdotool', ...args]);
+}
+
+/* True when the pointer sits over the popup or its WM frame — the signature of
+ * an interactive move/resize in progress. Blind on failure (keep open): never
+ * close a window on a guess. */
+function pointerOverPopupFrame(xid) {
+  const loc = runXdo(['getmouselocation', '--shell']);
+  const geom = runXdo(['getwindowgeometry', '--shell', xid]);
+  const ext = runCmd(['xprop', '-id', xid, '_NET_FRAME_EXTENTS']);
+  if (!loc || !geom || !ext) return true;
+  const parseShell = s => {
+    const o = {};
+    for (const line of String(s).split('\n')) {
+      const m = line.match(/^([A-Z]+)=(-?\d+)/);
+      if (m) o[m[1]] = parseInt(m[2], 10);
+    }
+    return o;
+  };
+  const mouse = parseShell(loc);
+  const g = parseShell(geom);
+  const em = ext.match(/=\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)/);
+  if (!em || !Number.isFinite(mouse.X) || !Number.isFinite(g.X)) return true;
+  const [fl, fr, ft, fb] = em.slice(1).map(Number);
+  return mouse.X >= g.X - fl && mouse.X <= g.X + g.WIDTH + fr &&
+         mouse.Y >= g.Y - ft && mouse.Y <= g.Y + g.HEIGHT + fb;
+}
+
+/* Run a short command synchronously, return stdout or null (failure is loud). */
+function runCmd(argv) {
+  // Synchronous on purpose: these round-trips are milliseconds and the
+  // popup paths need the answer immediately.
   try {
-    const proc = Gio.Subprocess.new(['xdotool', ...args],
+    const proc = Gio.Subprocess.new(argv,
       Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
     const [ok, out, err] = proc.communicate_utf8(null, null);
     if (!ok) throw new Error((err || '').trim() || 'non-zero exit');
     return out || '';
   } catch (e) {
-    fail('xdotool ' + args.join(' ') + ': ' + e.message);
+    fail(argv.join(' ') + ': ' + e.message);
     return null;
   }
 }
@@ -811,7 +818,6 @@ function ensureDirs() {
 function shutdown() {
   S.shuttingDown = true;
   dismiss();
-  ungrabKeyboard();
   if (engineProc) { try { engineProc.force_exit(); } catch (e) {} }
   if (captureProc) { try { captureProc.force_exit(); } catch (e) {} }
   try { Gio.File.new_for_path(SOCK_PATH).delete(null); } catch (e) {}
