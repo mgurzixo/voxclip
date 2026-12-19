@@ -97,6 +97,10 @@ Events and actions:
 - TOGGLE (hotkey): hidden -> listening (show popup, mic ON at open — deferred
   until engine ready if loading). Popup visible -> dismiss (second F9 closes;
   owner UX rule 2026-12-19). Mic control during display = the mic buttons.
+  Toggle commands are debounced 350 ms (held F9 = key-repeat = several toggles:
+  close-then-reopen flicker otherwise).
+- ESC: close, same as F9 / close button (owner rule 2026-12-19: keep content).
+  Discard is the explicit ✕ abort button ONLY (section 7).
 - MIC_BUTTON: mic on/off while displayed (the only mic control during display —
   F9 is reserved for open/close).
 - KEY (see section 6): only when listening.
@@ -138,11 +142,12 @@ Clipboard:
   in the history. The clobbered clipboard is never lost.
 - X clipboard ownership: the resident app owns the clipboard after setting it.
 
-## 7. Abort (Esc)
+## 7. Abort (✕ abort button only)
 
-Delete the live fragment (autosave would resurrect it otherwise), restore the
-pre-session clipboard snapshot, hide, focus back to the previous window. A full
-clean undo of the session.
+Esc used to abort; since 2026-12-19 Esc = close (same as F9). Abort is the
+explicit button: delete the live fragment (autosave would resurrect it
+otherwise), restore the pre-session clipboard snapshot, hide, focus back to the
+previous window. A full clean undo of the session.
 
 ## 8. History
 

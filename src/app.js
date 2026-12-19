@@ -22,6 +22,7 @@ const AUTOSAVE_DEBOUNCE_MS = 300;
 const CLIPBOARD_DEBOUNCE_MS = 300;
 const GEOMETRY_DEBOUNCE_MS = 500;
 const ENGINE_TIMEOUT_MS = 30000;
+const TOGGLE_DEBOUNCE_MS = 350; // F9 key-repeat guard (X repeat ~30/s after ~500 ms)
 const HISTORY_CAP = 100;
 const TERMINAL_WM_CLASSES = ['terminal', 'guake', 'terminator', 'konsole', 'alacritty', 'kitty', 'xterm', 'wezterm', 'tilix', 'xfce4-terminal'];
 
@@ -97,6 +98,7 @@ const S = {
 let window, micToggle, micBig, copyBtn, injectBtn, abortBtn, textView, textBuf, listBox, infoBar, infoLabel;
 let engineProc = null, engineStdin = null, captureProc = null, captureStream = null;
 let saveTimer = 0, clipTimer = 0, geomTimer = 0;
+let lastToggleMs = 0;
 let pcmBuffer = new Int16Array(0);       // current utterance samples
 let noiseFloor = 0.05;
 let silenceSince = 0, speechStartedAt = 0;
@@ -273,7 +275,7 @@ function buildUI() {
 
   textView.connect('key-press-event', (w, ev) => onKeyPress(ev));
   window.connect('key-press-event', (w, ev) => {
-    if (ev.keyval === Gdk.KEY_Escape) { abortSession(); return true; }
+    if (ev.keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, same as F9 (owner rule)
     return false;
   });
   window.connect('focus-out-event', () => { dismiss(); return false; });
@@ -403,6 +405,8 @@ function startMic() {
   if (S.micOn) return;
   if (!engineReady) { showError('Engine not ready.'); micToggle.active = false; return; }
   S.micOn = true;
+  micToggle.active = true; // sync UI (F9-open path bypasses the button); the
+  // toggled handler syncs micBig and re-enters startMic, stopped by the micOn guard
   S.flushing = false;
   pcmBuffer = new Int16Array(0);
   noiseFloor = 0.05;
@@ -718,6 +722,9 @@ function startSocketServer() {
 
 function handleClientCmd(cmd) {
   if (cmd === 'toggle') {
+    const now = Date.now();
+    if (now - lastToggleMs < TOGGLE_DEBOUNCE_MS) return; // key-repeat: held F9 = several toggles
+    lastToggleMs = now;
     if (window.get_visible()) {
       dismiss(); // second F9 closes (owner UX rule: F9 toggles the popup)
     } else {
