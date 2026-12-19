@@ -10,20 +10,35 @@ Everything runs on your machine: no cloud, no account, no telemetry.
    and the microphone starts — the mic button turns red.
 2. Speak. Text appears as you pause (each pause of ~0.35 s sends the fragment
    to the engine). French accents and punctuation come from the model.
-3. Correct typos directly: typing any character stops the mic first, lets the
-   last fragment land, then applies your keystroke.
-4. Close: hotkey again, Esc, the window close button, or click anywhere else.
+3. Watch the text settle: every fragment is sent with the last 6 s of audio
+   as context, and at each pause the whole session is re-transcribed in one
+   pass and replaces the text under your eyes (the first second can look
+   rough; it converges). Nothing changes after the popup is closed — what
+   you see is what you paste.
+4. Correct typos directly: typing any character stops the mic first, lets the
+   last fragment land, then applies your keystroke. Your corrections are
+   kept: automatic re-transcription stops for the rest of the session.
+5. Close: hotkey again, Esc, the window close button, or click anywhere else.
    The popup text goes to the clipboard. Empty popups leave the clipboard alone.
-5. Paste with Ctrl+V in the app you were working in.
+6. Paste with Ctrl+V in the app you were working in.
 
 ## Keys
 
-- Bare Ctrl tap (press and release, no other key): mic on/off.
+- Bare Ctrl tap (press and release, no other key): mic on/off. Stopping the
+  mic this way also triggers a full re-transcription of the session.
+- Ctrl+R: re-transcribe the whole session on demand (replaces the editor text).
 - Esc: close (content kept, clipboard updated).
 - Any typed character, Backspace, Delete, Ctrl+V, Ctrl+X: stops the mic, then
   applies. Ctrl+V pastes the clipboard into the editor and replaces the
   selection (the clipboard is untouched while the popup is open).
 - Ctrl+A / Ctrl+C / arrows: normal editing, mic unaffected.
+
+## Buttons
+
+- 🎤 (center of the top band): mic on/off.
+- 🗑 (right of the band, next to ⓘ): clear — start over from scratch. Wipes
+  the text and the session audio as if the popup had just opened; the mic
+  keeps its state. Also `voxclip clear`.
 
 ## History
 
@@ -44,23 +59,29 @@ All optional — defaults shown:
 
     {
       "language": "fr",
-      "vad": { "silenceMs": 350, "minChunkMs": 300, "rmsFactor": 4.0,
-               "minRms": 0.002, "speechMinBlocks": 10 },
+      "vad": { "silenceMs": 350, "minChunkMs": 250, "rmsFactor": 4.0,
+               "minRms": 0.002, "speechMinBlocks": 10, "leftContextSec": 6.0 },
       "historyCap": 100
     }
 
 - silenceMs: pause length that ends a fragment. 0 = one fragment per mic
-  session (speak, stop, done). Higher = longer fragments.
+  session (speak, stop, done). Fragments can be short: accuracy comes from
+  the left context and the full-session re-transcription, not from fragment
+  length — lower it (250) for faster text, raise it for fewer fragments.
+- leftContextSec: how much previous audio rides along with each fragment.
 - rmsFactor / speechMinBlocks: noise gate. Raise rmsFactor (e.g. 5.0) or
   speechMinBlocks (e.g. 14) if the model still hears phantom words in silence;
   lower them if it clips the first word of your sentences.
-- The `voxclip: chunk N …ms` lines in the app's terminal output show exactly
-  what was sent to the engine — use them when tuning.
+- The `voxclip: chunk N …ms (+Xs ctx)` lines in the app's terminal output show
+  exactly what was sent to the engine — use them when tuning.
 
 ## Troubleshooting
 
 - Nothing on the hotkey: is the app running (`make run`, or installed as
   autostart)? `voxclip toggle` in a terminal prints the reason.
 - "Engine not found": run `make engine model`.
-- Poor recognition: check the chunk lines (chunks under ~300 ms carry no
-  context); raise silenceMs.
+- Rough text at the very start of a dictation: normal — the first fragment has
+  no context yet; the re-transcription at the first pause fixes it. If the
+  text never settles, press Ctrl+R to force a full pass.
+- A wrong fragment you do not want to fix: 🗑 clears the session and you
+  start over.
