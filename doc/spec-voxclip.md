@@ -132,11 +132,25 @@ silence-only chunks made Parakeet hallucinate filler — "yeah", "thank you").
 Audio cut mid-word may clip the final word of a segment — physics, bounded, accepted.
 
 Focus-out dismissal:
-- On FOCUS_OUT: stop mic, flush pending audio, autosave, hide window (hide, never
-  destroy — geometry and scroll survive, no show latency).
+- On FOCUS_OUT: deferred decision — re-check after 250 ms; if the popup is
+  still the active window (frame interaction: title drag, resize corners, click
+  in the band — all cause transient FocusOut/FocusIn churn), keep open; if focus
+  truly left (click elsewhere), stop mic, flush pending audio, autosave, hide
+  (hide, never destroy — geometry and scroll survive, no show latency).
 - The mic NEVER survives hiding: recording with no visible UI is a trust violation.
 - Cinnamon is expected to return focus to the previous window when the popup hides;
   the spec carries an acceptance test; if not, force with xdotool windowactivate.
+
+Modal keyboard (owner rule 2026-12-19):
+- On open: keyboard GRAB (XGrabKeyboard via Gdk.Device) — the popup receives ALL
+  key events by server decree; no WM focus negotiation. Grab status checked,
+  failure = loud InfoBar. Grab only AFTER the window is viewable+active
+  (NOT_VIEWABLE otherwise).
+- Mouse is NOT grabbed: owner's click-elsewhere-to-dismiss spec stays intact,
+  and a hung process can never lock the pointer (crash releases the keyboard
+  grab automatically — X server behavior).
+- The editor (TextView) takes widget focus on open: keys must reach the
+  correction buffer, not the mic button.
 
 Clipboard:
 - Delivery = user presses Ctrl+V in the target window. No synthetic keystrokes.

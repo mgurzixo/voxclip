@@ -43,7 +43,7 @@ const DEFAULTS = {
     threads: 4,
   },
   language: 'fr',
-  vad: { silenceMs: 800, minChunkMs: 250, rmsFactor: 2.5, minRms: 0.002 },
+  vad: { silenceMs: 350, minChunkMs: 250, rmsFactor: 3.0, minRms: 0.002, speechMinBlocks: 5 }, // speech needs 5 blocks (100 ms) sustained above threshold — noise spikes must not trigger chunks
   historyCap: HISTORY_CAP,
 };
 
@@ -102,6 +102,7 @@ let lastToggleMs = 0;
 let pcmBuffer = new Int16Array(0);       // current utterance samples
 let pcmHadSpeech = false;                // VAD gate: silence-only buffers are never transcribed
 let noiseFloor = 0.05;
+let speakingBlocks = 0;                  // consecutive above-threshold 20 ms blocks
 let silenceSince = 0, speechStartedAt = 0;
 let captured = 0; // total ms captured in current mic session
 
@@ -272,10 +273,29 @@ function buildUI() {
 
   textView.connect('key-press-event', (w, ev) => onKeyPress(ev));
   window.connect('key-press-event', (w, ev) => {
-    if (ev.keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, same as F9 (owner rule)
+    const [, keyval] = ev.get_keyval();
+    if (keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, same as F9 (owner rule)
     return false;
   });
-  window.connect('focus-out-event', () => { dismiss(); return false; });
+  let focusOutTimer = 0;
+  window.connect('focus-out-event', () => {
+    // Deferred decision: frame interactions (title drag, resize corners) cause a
+    // transient FocusOut/FocusIn pair — closing on the first FocusOut made the
+    // window vanish on any title-bar contact. Re-check after 250 ms: if focus
+    // came back, keep open; if it truly left (click elsewhere), dismiss.
+    if (focusOutTimer) return false;
+    focusOutTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+      focusOutTimer = 0;
+      if (!window.get_visible()) return false;
+      const found = runXdo(['search', '--name', '^voxclip$']);
+      const xid = found ? found.trim().split('\n')[0] : '';
+      const active = runXdo(['getactivewindow']);
+      if (xid && active && active.trim() === xid) return false; // focus came back
+      dismiss();
+      return false;
+    });
+    return false;
+  });
   window.connect('configure-event', () => { scheduleGeomSave(); return false; });
   window.connect('delete-event', () => { dismiss(); return true; }); // hide, never destroy (spec §6)
 
@@ -340,7 +360,62 @@ function showPopup() {
   textBuf.set_text('', -1);
   rebuildHistoryUI();
   window.present();
+  textView.grab_focus(); // keys must reach the editor, not the mic button
+  focusPopup(6);
   requestMicStart();
+}
+
+/* Modal keyboard (owner rule 2026-12-19): while the popup is open it receives
+ * ALL key events by X server decree — no focus negotiation with the WM.
+ * Crash-safe: the X server releases the grab if this process dies. Mouse is
+ * NOT grabbed (owner's click-elsewhere-to-dismiss spec stays intact). */
+let kbdDevice = null;
+
+function grabKeyboard() {
+  try {
+    const seat = Gdk.Display.get_default().get_default_seat();
+    kbdDevice = seat.get_keyboard();
+    const ret = kbdDevice.grab(window.get_window(), Gdk.GrabOwnership.APPLICATION, false,
+      Gdk.EventMask.KEY_PRESS_MASK | Gdk.EventMask.KEY_RELEASE_MASK, null, 0);
+    if (ret !== Gdk.GrabStatus.SUCCESS) {
+      showError('Keyboard grab failed (status ' + ret + ') — typing may go elsewhere.');
+      kbdDevice = null;
+    }
+  } catch (e) {
+    fail('keyboard grab', e);
+    kbdDevice = null;
+  }
+}
+
+function ungrabKeyboard() {
+  if (kbdDevice) {
+    try { kbdDevice.ungrab(0); }
+    catch (e) { fail('keyboard ungrab', e); }
+    kbdDevice = null;
+  }
+}
+
+/* Make the popup the ACTIVE window, verified — Cinnamon's focus-stealing
+ * prevention denies a background daemon's present(), and an un-focused popup
+ * sends typed keys and Esc into the PREVIOUS window. The window maps
+ * asynchronously, so search+activate is retried until getactivewindow agrees.
+ * Loud failure: the user must click the popup once. */
+function focusPopup(tries) {
+  const found = runXdo(['search', '--name', '^voxclip$']);
+  const xid = found ? found.trim().split('\n')[0] : '';
+  if (xid) {
+    runXdo(['windowactivate', xid]);        // polite WM path (no --sync: a denied
+                                            // request must never block the main loop)
+    runXdo(['windowfocus', '--sync', xid]); // X server path: works even if the WM denies
+    runXdo(['windowraise', xid]);
+    const active = runXdo(['getactivewindow']);
+    if (active && active.trim() === xid) { grabKeyboard(); textView.grab_focus(); return; } // focused + viewable
+  }
+  if (tries > 0) {
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => { focusPopup(tries - 1); return false; });
+  } else {
+    showError('Could not take keyboard focus — click the popup once.');
+  }
 }
 
 /* Mic must be ON whenever the popup opens (owner rule). If the engine is
@@ -354,6 +429,7 @@ function requestMicStart() {
 function dismiss() {
   S.pendingMicStart = false;
   if (!window.get_visible()) return;
+  ungrabKeyboard();
   if (S.micOn) stopMic(true); // flush tail
   const f = liveFrag();
   if (f) {
@@ -367,6 +443,7 @@ function dismiss() {
 
 function abortSession() {
   if (S.micOn) stopMic(false); // discard tail
+  ungrabKeyboard();
   // drop pending replies for this fragment
   for (const [id, r] of S.pending) {
     if (r.fragId === S.liveFragId) { GLib.source_remove(r.timer); S.pending.delete(id); }
@@ -458,10 +535,14 @@ function processPcm(s16) {
     const speaking = rms > thresh;
     const now = captured;
     if (speaking) {
-      if (!speechStartedAt) speechStartedAt = now;
-      silenceSince = 0;
-      pcmHadSpeech = true;
+      speakingBlocks += 1;
+      if (speakingBlocks >= config.vad.speechMinBlocks) { // sustained, not a spike
+        if (!speechStartedAt) speechStartedAt = now;
+        silenceSince = 0;
+        pcmHadSpeech = true;
+      }
     } else {
+      speakingBlocks = 0;
       if (!silenceSince) silenceSince = now;
     }
     // accumulate samples; before speech starts keep only a 300 ms pre-roll
@@ -527,16 +608,18 @@ function drainKeyQueue() {
 }
 
 function onKeyPress(ev) {
-  if (ev.keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, even from inside the editor
-  const ch = Gdk.keyval_to_unicode(ev.keyval);
-  const stopping = ev.keyval === Gdk.KEY_Backspace || (ch !== 0 && ch >= 32 && !(ev.state & Gdk.ModifierType.CONTROL_MASK));
+  const [, keyval] = ev.get_keyval();
+  const [, state] = ev.get_state();
+  if (keyval === Gdk.KEY_Escape) { dismiss(); return true; } // Esc = close, even from inside the editor
+  const ch = Gdk.keyval_to_unicode(keyval);
+  const stopping = keyval === Gdk.KEY_Backspace || (ch !== 0 && ch >= 32 && !(state & Gdk.ModifierType.CONTROL_MASK));
   if (!S.micOn) {
-    if (stopping && S.flushing) { S.keyQueue.push({ keyval: ev.keyval, state: ev.state }); return true; }
+    if (stopping && S.flushing) { S.keyQueue.push({ keyval, state }); return true; }
     return false;
   }
   if (!stopping) return false; // arrows/modifiers pass through
   // stopping key: consume, stop mic + flush, THEN apply (spec §6)
-  S.keyQueue.push({ keyval: ev.keyval, state: ev.state });
+  S.keyQueue.push({ keyval, state });
   stopMic(true);
   return true;
 }
@@ -757,6 +840,7 @@ function ensureDirs() {
 function shutdown() {
   S.shuttingDown = true;
   dismiss();
+  ungrabKeyboard();
   if (engineProc) { try { engineProc.force_exit(); } catch (e) {} }
   if (captureProc) { try { captureProc.force_exit(); } catch (e) {} }
   try { Gio.File.new_for_path(SOCK_PATH).delete(null); } catch (e) {}
