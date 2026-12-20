@@ -78,7 +78,11 @@ install: engine model client ## autostart .desktop + data dirs + hotkey instruct
 	install -Dm755 $(ENGINE) $(DATA_DIR)/bin/voxclip-engine-parakeet
 	install -Dm755 $(BIN)/voxclip-hotkey $(DATA_DIR)/bin/voxclip-hotkey
 	install -Dm755 $(BIN)/voxclip-model $(DATA_DIR)/bin/voxclip-model
-	install -Dm644 $(APP).desktop $(PREFIX)/.config/autostart/$(APP).desktop
+	# XDG user autostart is ~/.config/autostart (NOT ~/.local/.config — the
+	# prefix trick lands outside every scanned dir); Exec has no shell, so the
+	# dev desktop file's %h placeholder must become a real $HOME path here.
+	install -d $(HOME)/.config/autostart
+	sed "s|%h|$(HOME)|g" $(APP).desktop > $(HOME)/.config/autostart/$(APP).desktop
 	@echo "Hotkey: grabbed automatically (default Ctrl+Esc, config 'hotkey'; \"\" = bind 'voxclip toggle' yourself)"
 
 deb: engine ## build dist/voxclip_<version>_<arch>.deb (apt package; model stays per-user -> voxclip-model)

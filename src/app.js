@@ -106,6 +106,7 @@ function loadConfig() {
 
 function deepMerge(target, src) {
   for (const k in src) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue; // config.json must never touch the prototype chain
     if (src[k] && typeof src[k] === 'object' && !Array.isArray(src[k]) && target[k]) deepMerge(target[k], src[k]);
     else target[k] = src[k];
   }
@@ -165,6 +166,25 @@ function showError(msg) {
 
 function writeWav(path, samples) {
   GLib.file_set_contents(path, wavBytes(samples)); // encoding logic: src/lib/core.js (unit-tested)
+}
+
+/* Temp chunk wavs hold VOICE RECORDINGS: privacy requires they never outlive
+ * their request. unlinkTmp fires when the engine reply for that wav has been
+ * handled. A failed unlink leaves one stale file in the 0700 tmp dir — logged,
+ * never fatal (the exposure risk is nil, only disk growth). */
+function unlinkTmp(path) {
+  if (!GLib.unlink(path)) logError(new Error(`voxclip: cannot remove stale wav ${path}`));
+}
+
+/* Any wav still in tmp from a previous run is stale (resubmits never span app
+ * restarts) — purge the whole dir at startup. */
+function purgeTmp() {
+  try {
+    const enumr = Gio.File.new_for_path(TMP_DIR).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+    let info;
+    while ((info = enumr.next_file(null))) unlinkTmp(GLib.build_filenamev([TMP_DIR, info.get_name()]));
+    enumr.close(null);
+  } catch (e) { logError(new Error(`voxclip: cannot purge ${TMP_DIR} — ${e.message}`)); }
 }
 
 /* ---------------- history (spec §8) ---------------- */
@@ -759,6 +779,10 @@ function redecodeSession(auto) {
 }
 
 function submitTranscribe(path, opts = {}) {
+  if (!engineReady || !engineStdin) { // manual Ctrl+R can arrive while the engine is down/loading
+    showError('Engine not ready — try again in a moment.');
+    return 0;
+  }
   S.reqSeq += 1;
   const id = S.reqSeq;
   const req = { id, type: 'transcribe', wav: path, language: config.language };
@@ -936,6 +960,7 @@ function onEngineLine(text) {
     if (r) {
       if (r.timer) GLib.source_remove(r.timer);
       S.pending.delete(msg.id);
+      unlinkTmp(r.wav); // reply handled below — the voice wav has served its purpose
       if (r.gen !== S.gen) return; // stale — the session was cleared since submission
       if (msg.error) { showError('Engine error: ' + msg.error); drainKeyQueue(); return; }
       if (r.redecode) {
@@ -1186,6 +1211,7 @@ function shutdown() {
 
 Gtk.init(null);
 ensureDirs();
+purgeTmp(); // voice wavs left by a previous run: gone
 loadConfig();
 loadHistory();
 buildUI();
