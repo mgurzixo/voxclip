@@ -44,7 +44,7 @@ const System = imports.system;
 /* ---------------- constants (spec §5, §6, §13) ---------------- */
 
 const APP_NAME = 'voxclip';
-const APP_VERSION = '0.3.1'; // single source of truth — the Makefile extracts it for the .deb
+const APP_VERSION = '0.3.2'; // single source of truth — the Makefile extracts it for the .deb
 const APP_WEBSITE = 'https://github.com/mgurzixo/voxclip';
 const CONTRACT_VERSION = 1;
 const DEFAULT_GEOMETRY = { w: 420, h: 360 };
@@ -181,7 +181,9 @@ function writeWav(path, samples) {
  * handled. A failed unlink leaves one stale file in the 0700 tmp dir — logged,
  * never fatal (the exposure risk is nil, only disk growth). */
 function unlinkTmp(path) {
-  if (!GLib.unlink(path)) logError(new Error(`voxclip: cannot remove stale wav ${path}`));
+  // GJS trap: GLib.unlink returns ERRNO-STYLE (0 = success, -1 = failure),
+  // NOT gboolean — verified live on gramx (probe: success ret=0, missing file -1).
+  if (GLib.unlink(path) !== 0) logError(new Error(`voxclip: cannot remove stale wav ${path}`));
 }
 
 /* Any wav still in tmp from a previous run is stale (resubmits never span app
