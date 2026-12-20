@@ -164,8 +164,16 @@ function showError(msg) {
 
 /* ---------------- WAV writing (contract §4: 16k mono s16) ---------------- */
 
+/* ALL app-written files are 0600 (owner rule: user-owned dir, user-owned
+ * file, mode 600) — file_set_contents alone honours the umask (0644). The
+ * same class of fix covers the voice wavs, the history and the geometry. */
+function writePrivate(path, bytes) {
+  GLib.file_set_contents(path, bytes);
+  GLib.chmod(path, 0o600);
+}
+
 function writeWav(path, samples) {
-  GLib.file_set_contents(path, wavBytes(samples)); // encoding logic: src/lib/core.js (unit-tested)
+  writePrivate(path, wavBytes(samples)); // encoding logic: src/lib/core.js (unit-tested)
 }
 
 /* Temp chunk wavs hold VOICE RECORDINGS: privacy requires they never outlive
@@ -201,7 +209,7 @@ function scheduleSave() {
 
 function persistHistory() {
   try {
-    GLib.file_set_contents(HISTORY_FILE, JSON.stringify(S.history.slice(0, config.historyCap), null, 0));
+    writePrivate(HISTORY_FILE, JSON.stringify(S.history.slice(0, config.historyCap), null, 0));
   } catch (e) { fail('cannot write history', e); }
 }
 
@@ -399,7 +407,7 @@ function scheduleGeomSave() {
     geomTimer = 0;
     const [x, y] = window.get_position();
     const [w, h] = window.get_size();
-    try { GLib.file_set_contents(GEOMETRY_FILE, JSON.stringify({ x, y, w, h, panedPos: paned.get_position() })); }
+    try { writePrivate(GEOMETRY_FILE, JSON.stringify({ x, y, w, h, panedPos: paned.get_position() })); }
     catch (e) { fail('cannot save window geometry', e); }
     return false;
   });

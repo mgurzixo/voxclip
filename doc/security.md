@@ -24,7 +24,7 @@ read every source file (`src/app.js`, `src/lib/core.js`, `src/client.js`,
 - **No shell injection**: no `system()` / `popen()` / `exec*()` in the C code; all subprocess spawning goes through `Gio.Subprocess.spawnv` / `Subprocess.new` with argv arrays — no shell, no string interpolation.
 - **Engine JSON parser**: hand-rolled but bounded — `snprintf` with 4096-byte buffers for paths, malloc'd growable strings for values, full escape decoding incl. surrogate pairs; input comes only from our own app (newline-delimited, one JSON object per line).
 - **WAV reader**: rejects wrong format/mono/rate loudly, bounds-checked chunk walk (`off + 8 + clen <= size`), odd-chunk padding handled.
-- **File permissions**: config/data/tmp dirs created 0700; history and geometry files sit inside them, so default 0644 files are still user-only. Socket inside the 0700 runtime dir.
+- **File permissions**: config/data/tmp dirs created 0700, and EVERY file the app writes (voice wavs, history.json, window.json) is forced to 0600 via `writePrivate` (`file_set_contents` alone honours the umask → 0644). The model downloader runs with `umask 077`, so the tarball and extracted model are user-only too. Socket inside the 0700 runtime dir.
 - **Mic trust rule**: capture runs only while the popup is visible — focus-out stops the mic; recording with no visible UI is impossible by construction.
 - **Clipboard**: dictation text replaces the clipboard only at close (and on late post-close tails) — the pre-session clipboard is snapshotted and never silently mutated mid-session (WYSIWYP).
 - **Prototype pollution surface**: only `config.json` (see #3) — history file is loaded as a plain array, never merged.

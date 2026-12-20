@@ -4,6 +4,7 @@
 # Shell (not JS) on purpose: it is a packaging helper, runs before anything else
 # exists on the machine, and must work with nothing but POSIX sh + curl + tar.
 set -eu
+umask 077 # tarball + extracted model: user-owned dirs AND 600 files, like everything voxclip writes
 
 MODEL_NAME=sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
 MODEL_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${MODEL_NAME}.tar.bz2"
