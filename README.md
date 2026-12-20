@@ -47,7 +47,16 @@ source of truth for every rule).
 
 ## Install
 
-### Debian / Ubuntu / Mint (.deb)
+### From a release (no build)
+
+    curl -LO https://github.com/mgurzixo/voxclip/releases/download/v0.3.2/voxclip_0.3.2_amd64.deb
+    sudo apt install ./voxclip_0.3.2_amd64.deb
+
+amd64 only. Each release carries its own deb (the file name holds the version):
+check [github.com/mgurzixo/voxclip/releases](https://github.com/mgurzixo/voxclip/releases)
+for the latest.
+
+### Debian / Ubuntu / Mint (.deb from source)
 
 Build the package from a checkout (needs `dpkg-deb`, a C compiler and the
 sherpa-onnx prebuilt libraries fetched by `make engine`):
