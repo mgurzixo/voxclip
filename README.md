@@ -120,7 +120,7 @@ unit tests (`node --test`).
 
 ## Status
 
-v0.3.0 — daily driver for its author. X11 only. French is the primary
+v0.3.1 — daily driver for its author. X11 only. French is the primary
 target language (Parakeet's strongest). Known limits: the first second of a
 dictation looks rough until the first full pass lands; sessions longer than
 90 s stop the automatic re-transcription (Ctrl+R still forces one).

@@ -44,7 +44,7 @@ const System = imports.system;
 /* ---------------- constants (spec §5, §6, §13) ---------------- */
 
 const APP_NAME = 'voxclip';
-const APP_VERSION = '0.3.0'; // single source of truth — the Makefile extracts it for the .deb
+const APP_VERSION = '0.3.1'; // single source of truth — the Makefile extracts it for the .deb
 const APP_WEBSITE = 'https://github.com/mgurzixo/voxclip';
 const CONTRACT_VERSION = 1;
 const DEFAULT_GEOMETRY = { w: 420, h: 360 };
