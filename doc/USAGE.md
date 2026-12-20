@@ -48,6 +48,13 @@ Below the editor: every closed popup is a fragment, newest first, 100 kept.
   (in a terminal it pastes instead, for safety).
 - ✎ loads the fragment back into the editor; ⧉ copies it to the clipboard.
 
+## Privacy
+
+Everything stays on your machine. The dictation text lives in the history
+file (`~/.local/share/voxclip/history.json`); the audio chunks sent to the
+engine are deleted as soon as their transcription lands, and any file left
+over from a previous run is wiped at startup. Nothing is ever uploaded.
+
 ## About
 
 ⓘ in the popup's top-right corner, or `voxclip about`. The Documentation

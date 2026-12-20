@@ -30,7 +30,8 @@ rest of the session.
 
 ## The flow
 
-1. Hotkey (Ctrl+Esc recommended — bind `voxclip toggle` to it): the popup opens, the mic starts.
+1. Hotkey (Ctrl+Esc by default — voxclip grabs it itself on X11, nothing to
+   bind): the popup opens, the mic starts.
 2. Speak. Text appears as you pause and visibly settles at each pause.
 3. Correct typos directly; a typed key stops the mic first, lets the last
    fragment land, then applies. Bare Ctrl tap = mic on/off. Ctrl+R = force a
