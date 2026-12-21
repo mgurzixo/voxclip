@@ -9,7 +9,7 @@ read every source file (`src/app.js`, `src/lib/core.js`, `src/client.js`,
 
 | # | Area | Finding | Severity | Status |
 |---|------|---------|----------|--------|
-| 1 | Temp files | Voice WAV chunks persisted forever in `~/.local/share/voxclip/tmp` (278 MB observed live) — audio of everything ever dictated stayed on disk | Medium (privacy + disk) | **FIXED**: each wav unlinked when its engine reply is handled; startup wipes leftovers |
+| 1 | Temp files | Voice WAV chunks persisted forever in `~/.local/share/voxclip/tmp` (278 MB observed live) — audio of everything ever dictated stayed on disk | Medium (privacy + disk) | **FIXED**: each wav unlinked when its request finishes — reply handled OR dropped (engine-down guard, request timeout, second-failure resubmit drop); startup wipes leftovers |
 | 2 | Supply chain | Model (488 MB) and sherpa-onnx libs downloaded over HTTPS from GitHub releases with NO checksum pinning — a hijacked release or TLS-broken mirror feeds code (`libsherpa-onnx-c-api.so` is linked at startup) or data to the app | Medium | Accepted for now (HTTPS + official repos); checksum pinning would break on any upstream re-upload — owner decision, not implemented |
 | 3 | Config parsing | `deepMerge` iterated `for (const k in src)`: a `__proto__` / `constructor` key in `~/.config/voxclip/config.json` could reach the prototype chain | Low (file is user-owned, 0700 dir) | **FIXED**: the three dangerous keys are skipped |
 | 4 | Robustness | Manual Ctrl+R while the engine is down/loading crashed on `null engineStdin` (the exception propagated into GTK's default handler — the masking trap from the review skill) | Low | **FIXED**: loud guard, InfoBar message, request dropped |

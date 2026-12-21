@@ -44,7 +44,7 @@ const System = imports.system;
 /* ---------------- constants (spec §5, §6, §13) ---------------- */
 
 const APP_NAME = 'voxclip';
-const APP_VERSION = '0.3.2'; // single source of truth — the Makefile extracts it for the .deb
+const APP_VERSION = '0.3.3'; // single source of truth — the Makefile extracts it for the .deb
 const APP_WEBSITE = 'https://github.com/mgurzixo/voxclip';
 const CONTRACT_VERSION = 1;
 const DEFAULT_GEOMETRY = { w: 420, h: 360 };
@@ -177,8 +177,9 @@ function writeWav(path, samples) {
 }
 
 /* Temp chunk wavs hold VOICE RECORDINGS: privacy requires they never outlive
- * their request. unlinkTmp fires when the engine reply for that wav has been
- * handled. A failed unlink leaves one stale file in the 0700 tmp dir — logged,
+ * their request. unlinkTmp fires when that request is FINISHED — reply handled
+ * OR dropped (engine-down guard, timeout, second-failure resubmit drop). A
+ * failed unlink leaves one stale file in the 0700 tmp dir — logged,
  * never fatal (the exposure risk is nil, only disk growth). */
 function unlinkTmp(path) {
   // GJS trap: GLib.unlink returns ERRNO-STYLE (0 = success, -1 = failure),
@@ -790,6 +791,7 @@ function redecodeSession(auto) {
 
 function submitTranscribe(path, opts = {}) {
   if (!engineReady || !engineStdin) { // manual Ctrl+R can arrive while the engine is down/loading
+    unlinkTmp(path); // the caller already wrote the wav — a dropped request must not leave voice audio on disk
     showError('Engine not ready — try again in a moment.');
     return 0;
   }
@@ -801,7 +803,8 @@ function submitTranscribe(path, opts = {}) {
   const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ENGINE_TIMEOUT_MS, () => {
     onError(`engine gave no reply for chunk ${id} within ${ENGINE_TIMEOUT_MS / 1000}s`);
     if (S.redecodeInFlight === id) S.redecodeInFlight = 0; // never wedge the coalescing guard
-    S.pending.delete(id);
+    S.pending.delete(id); // timed out = dropped, NOT resubmitted (pending no longer holds it)
+    unlinkTmp(path); // no reply will ever arrive for this wav
     restartEngine();
     return false;
   });
@@ -1031,6 +1034,7 @@ function resubmitAfterRestart() {
     if (r.timer) GLib.source_remove(r.timer);
     S.pending.delete(id);
     if (!r.retried) { r.retried = true; resubmitQueue.push(r); n++; }
+    else unlinkTmp(r.wav); // second failure in a row: dropped for good — its wav must not linger
   }
   for (const r of resubmitQueue) {
     const newId = submitTranscribe(r.wav, { leftSec: r.leftSec, redecode: r.redecode, fragId: r.fragId });
